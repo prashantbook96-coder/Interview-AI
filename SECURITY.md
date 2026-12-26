@@ -3,6 +3,7 @@ Project: Interview AI
 Developer / Maintainer: Prashant Patel
 Repository: https://github.com/prashantbook96-coder/Interview-AI
 
+
 Interview AI is an AI-powered, voice-first mock interview and career-preparation platform. Depending on configuration and usage, it may process CVs/resumes, job descriptions, interview transcripts, session reports, account information, provider credentials, and voice-session data.
 
 Security and privacy are important. This policy explains how to report potential vulnerabilities and how to handle sensitive project information responsibly.

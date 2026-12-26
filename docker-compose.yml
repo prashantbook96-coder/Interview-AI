@@ -1,13 +1,24 @@
-name: deepinterview
+name: interview-ai
 
-# WP-12 full stack. `docker compose up` brings up the base stack: web +
-# agent-api + lightrag (all run offline on mock providers / naive RAG with no
-# keys). The live voice worker needs the `livekit` extra + LiveKit/STT/TTS keys,
-# so it is gated behind the `live` profile:  `docker compose --profile live up`.
+# Interview AI - Full-stack Docker Compose configuration.
 #
-# `docker compose config -q` validates this file in CI (ci.yml).
-# Healthchecks use the in-image runtime (node / python) — slim images ship
-# neither curl nor wget.
+# The default `docker compose up` command starts the base stack:
+# web + agent-api + lightrag.
+#
+# The base stack supports offline operation using mock providers
+# and does not require cloud provider API keys.
+#
+# The real-time voice worker requires the LiveKit dependencies
+# and appropriate LiveKit, STT, TTS, and LLM credentials.
+# Start it using:
+# docker compose --profile live up
+#
+# Local model services are available through the `local` profile.
+#
+# Validate this configuration using:
+# docker compose config -q
+#
+# Healthchecks use tools already available inside the container images.
 
 services:
   lightrag:

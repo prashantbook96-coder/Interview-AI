@@ -1,15 +1,19 @@
 cff-version: 1.2.0
-message: "If you use DeepInterview, please cite it as below."
-title: DeepInterview
+message: "If you use or reference Interview AI in your work, please cite it using the following metadata."
+title: "Interview AI"
 abstract: >-
-  Open-source (Apache-2.0), voice-first AI mock-interview platform. It reads a CV and
-  job description, researches the target company, runs an adaptive real-time voice
-  interview with a stylized video avatar, scores it, and coaches weak areas.
-  English-first, multilingual.
+  Interview AI is a voice-first AI-powered mock interview and career-preparation
+  platform. It helps candidates prepare for interviews through resume and job
+  description-based preparation, interactive mock interview sessions, voice
+  conversations, performance feedback, and interview reports. The project
+  combines web application workflows with AI agent and voice-service
+  integrations to support practical interview practice and skill development.
 type: software
-license: Apache-2.0
-repository-code: "https://github.com/ngoanpv/DeepInterview"
 authors:
-  - name: "The DeepInterview contributors"
-version: 0.3.0
-date-released: 2026-08-02
+  - family-names: "Patel"
+    given-names: "Prashant"
+    affiliation: "Interview AI"
+repository-code: "https://github.com/prashantbook96-coder/Interview-AI"
+license: MIT
+version: "0.3.0"
+date-released: "2026-12-26"

@@ -143,6 +143,7 @@ def test_disabled_tracing_writes_nothing(tmp_path, monkeypatch) -> None:
 
 def test_prep_run_emits_trace(tracedir) -> None:
     from deepinterview_agent.core.config import Settings
+    from prep_doubles import with_test_prep_deps
 
     settings = Settings(
         llm_provider="mock",
@@ -150,7 +151,7 @@ def test_prep_run_emits_trace(tracedir) -> None:
         trace_enabled=True,
         trace_dir=str(tracedir),
     )
-    deps = build_deps(settings)
+    deps = with_test_prep_deps(build_deps(settings))
     from deepinterview_agent.prep import run_prep
 
     session_id = asyncio.run(run_prep(_request(), deps))
@@ -169,10 +170,11 @@ def test_score_run_emits_trace(tracedir) -> None:
     from deepinterview_agent.post import run_score
     from deepinterview_agent.prep import run_prep
     from deepinterview_agent.shared_models import ScoreRequest
+    from prep_doubles import with_test_prep_deps
 
     settings = Settings(llm_provider="mock", search_provider="mock")
     deps = build_deps(settings)
-    session_id = asyncio.run(run_prep(_request(), deps))
+    session_id = asyncio.run(run_prep(_request(), with_test_prep_deps(deps)))
     # Give the interview an answer so scoring has something to score.
     ctx = asyncio.run(deps.repo.load_context(session_id))
     assert ctx is not None

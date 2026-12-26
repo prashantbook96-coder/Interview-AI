@@ -10,13 +10,49 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
 
 LANGUAGES = ("en", "vi", "es", "zh", "hi", "id", "pt", "fr", "de", "ja")
 Language = Literal["en", "vi", "es", "zh", "hi", "id", "pt", "fr", "de", "ja"]
 Section = Literal["intro", "behavioral", "technical", "coding", "wrap"]
 Seniority = Literal["intern", "junior", "mid", "senior", "staff", "principal"]
+CandidateSeniority = Literal[
+    "intern", "junior", "mid", "senior", "staff", "principal", "unknown"
+]
 MasteryLevel = Literal["weak", "developing", "solid", "strong"]
+ExecutionMode = Literal["real", "demo"]
+PersistedExecutionMode = Literal["real", "demo", "legacy_unknown"]
+ProvenanceSource = Literal["candidate_provided", "ai_extracted", "candidate_confirmed"]
+PrepStatus = Literal[
+    "pending",
+    "complete",
+    "partial",
+    "failed",
+    "rejected",
+    "demo",
+    "legacy_unknown",
+]
+PersonalizationStatus = Literal["complete", "partial", "none", "legacy_unknown"]
+CompanyResearchStatus = Literal[
+    "pending", "ok", "skipped", "unavailable", "failed", "legacy_unknown"
+]
+JdExtractionStatus = Literal["complete", "partial", "failed", "legacy_unknown"]
+PrepIssueKind = Literal[
+    "input_warning",
+    "input_missing",
+    "provider_quota",
+    "provider_unavailable",
+    "provider_mock_blocked",
+    "extraction_partial",
+]
+
+
+class PrepIssue(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: PrepIssueKind
+    stage: str
+    message: str
+    retryable: bool = False
 
 
 def _validate_localized_text(v: dict[str, str]) -> dict[str, str]:
@@ -41,6 +77,8 @@ class Project(BaseModel):
     name: str
     description: str
     tech: list[str]
+    source: ProvenanceSource | None = None
+    evidence: str | None = None
 
 
 class Education(BaseModel):
@@ -49,6 +87,31 @@ class Education(BaseModel):
     degree: str
     field: str | None = None
     year: int | None = None
+    source: ProvenanceSource | None = None
+    evidence: str | None = None
+
+
+class CandidateSkill(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str
+    source: ProvenanceSource | None = None
+    evidence: str | None = None
+
+
+class CandidateProfileInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str | None = None
+    headline: str | None = None
+    summary: str | None = None
+    years_experience: int | None = None
+    seniority: CandidateSeniority | None = None
+    skills: list[str] = Field(default_factory=list)
+    projects: list[Project] = Field(default_factory=list)
+    achievements: list[str] = Field(default_factory=list)
+    education: list[Education] = Field(default_factory=list)
+    spoken_languages: list[str] = Field(default_factory=list)
+    links: list[str] = Field(default_factory=list)
+    confirmed_fields: list[str] = Field(default_factory=list)
 
 
 class CandidateProfile(BaseModel):
@@ -56,17 +119,40 @@ class CandidateProfile(BaseModel):
     name: str
     headline: str
     summary_120w: str
-    years_experience: int
-    seniority: Seniority
+    years_experience: int | None
+    seniority: CandidateSeniority
     skills: list[str]
     projects: list[Project]
     achievements: list[str]
     education: list[Education]
     spoken_languages: list[str]
     links: list[str] = Field(default_factory=list)
+    skill_items: list[CandidateSkill] = Field(default_factory=list)
+    is_minimal_profile: bool = False
+    field_provenance: dict[str, ProvenanceSource] = Field(default_factory=dict)
+    evidence_refs: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("seniority", mode="before")
+    @classmethod
+    def _normalize_seniority(cls, v: object) -> str:
+        if not isinstance(v, str):
+            return "unknown"
+        norm = v.strip().lower()
+        if norm in ("intern", "junior", "mid", "senior", "staff", "principal", "unknown"):
+            return norm
+        if norm in ("student", "undergraduate", "graduate", "fresher", "entry", "entry-level"):
+            return "intern"
+        return "unknown"
 
 
 # --- job ---------------------------------------------------------------------
+
+
+class JobEvidence(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    section: str | None = None
+    quote: str
+    confidence: Literal["explicit", "uncertain"] = "explicit"
 
 
 class JobSpec(BaseModel):
@@ -80,6 +166,9 @@ class JobSpec(BaseModel):
     responsibilities: list[str]
     tech_stack: list[str]
     raw_text: str
+    qualifications: list[str] = Field(default_factory=list)
+    evidence: list[JobEvidence] = Field(default_factory=list)
+    extraction_status: JdExtractionStatus = "legacy_unknown"
 
 
 # --- company -----------------------------------------------------------------
@@ -102,6 +191,7 @@ class CompanyIntel(BaseModel):
     interview_process: list[str]
     recent_news: list[str]
     citations: list[Citation]
+    status: CompanyResearchStatus = "legacy_unknown"
 
 
 # --- gap ---------------------------------------------------------------------
@@ -209,6 +299,10 @@ class ScoreCard(BaseModel):
     # weak_competencies. Defaults to 1.0 for backward compatibility with
     # scorecards persisted before this field existed.
     coverage_pct: float = 1.0
+    # Explicit partial/degraded scoring marker and non-fatal stage warnings.
+    # Defaulted so legacy persisted scorecards deserialize cleanly.
+    degraded: bool = False
+    scoring_warnings: list[str] = Field(default_factory=list)
 
 
 # --- coach (WP-4 study coach) ------------------------------------------------
@@ -262,6 +356,11 @@ class InterviewContext(BaseModel):
     cursor: int = 0
     answers: list[AnswerRecord] = Field(default_factory=list)
     scorecard: ScoreCard | None = None
+    execution_mode: PersistedExecutionMode = "legacy_unknown"
+    prep_status: PrepStatus = "legacy_unknown"
+    personalization_status: PersonalizationStatus = "legacy_unknown"
+    prep_issues: list[PrepIssue] = Field(default_factory=list)
+    minimal_profile: bool = False
 
 
 # --- room --------------------------------------------------------------------
@@ -299,6 +398,9 @@ class PrepRequest(BaseModel):
     # still validates; when present it is stamped on the `sessions` row so the
     # report's RLS read (auth.uid() = user_id) can see the row. Mirrors api.ts.
     user_id: str | None = None
+    execution_mode: ExecutionMode = "real"
+    demo_preset_id: str | None = None
+    candidate_profile: CandidateProfileInput | None = None
 
 
 class PrepResponse(BaseModel):
@@ -349,7 +451,10 @@ class KbQueryResponse(BaseModel):
 MODELS: dict[str, type[BaseModel]] = {
     "Project": Project,
     "Education": Education,
+    "CandidateSkill": CandidateSkill,
+    "CandidateProfileInput": CandidateProfileInput,
     "CandidateProfile": CandidateProfile,
+    "JobEvidence": JobEvidence,
     "JobSpec": JobSpec,
     "Citation": Citation,
     "CompanyIntel": CompanyIntel,
@@ -357,6 +462,7 @@ MODELS: dict[str, type[BaseModel]] = {
     "RubricItem": RubricItem,
     "PlannedQuestion": PlannedQuestion,
     "LanguageMode": LanguageMode,
+    "PrepIssue": PrepIssue,
     "QuestionPlan": QuestionPlan,
     "AnswerRecord": AnswerRecord,
     "CompetencyScore": CompetencyScore,

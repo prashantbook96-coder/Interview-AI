@@ -3,7 +3,9 @@
 from fastapi.testclient import TestClient
 
 from deepinterview_agent.app import create_app
+from deepinterview_agent.core.deps import build_deps
 from deepinterview_agent.core.persistence import repository as repo_mod
+from prep_doubles import with_test_prep_deps
 
 
 def _client() -> TestClient:
@@ -16,7 +18,11 @@ def test_health_ok() -> None:
     assert resp.json() == {"ok": True}
 
 
-def test_prep_endpoint_creates_ready_session() -> None:
+def test_prep_endpoint_creates_ready_session(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "deepinterview_agent.api.prep.build_deps",
+        lambda: with_test_prep_deps(build_deps()),
+    )
     client = _client()
     body = {
         "cv_url": "https://example.com/cv.pdf",

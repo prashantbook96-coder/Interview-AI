@@ -40,5 +40,9 @@ export const ScoreCardSchema = z.object({
   // consumers tell a short/aborted interview apart from genuinely weak answers.
   // Defaults to 1.0 for scorecards persisted before this field existed.
   coverage_pct: z.number().default(1.0),
+  // Explicit partial/degraded scoring marker and non-fatal stage warnings.
+  // Optional so legacy rows and samples validate without migration.
+  degraded: z.boolean().optional(),
+  scoring_warnings: z.array(z.string()).optional(),
 });
 export type ScoreCard = z.infer<typeof ScoreCardSchema>;

@@ -32,6 +32,7 @@ from deepinterview_agent.skilllib import (
 from deepinterview_agent.skilllib.distiller import REVIEW_SUBDIR
 from deepinterview_agent.skilllib.models import Skill, SkillFrontmatter
 from deepinterview_agent.skilllib.store import DEFAULT_SKILLS_DIR
+from prep_doubles import with_test_prep_deps
 
 # --- fixtures ----------------------------------------------------------------
 
@@ -309,7 +310,7 @@ def test_scrub_pii_removes_name_email_and_phone() -> None:
 
 def _prepared_session_with_pii(deps) -> str:
     """run_prep, then seed a distinctive name + a PII-laden answer transcript."""
-    session_id = asyncio.run(run_prep(_request(), deps))
+    session_id = asyncio.run(run_prep(_request(), with_test_prep_deps(deps)))
     ctx = asyncio.run(deps.repo.load_context(session_id))
     assert ctx is not None
     # Override the mock candidate name with something distinctive to scrub.

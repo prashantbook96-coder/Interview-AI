@@ -18,13 +18,19 @@ by averaging, and the merged band is re-derived from the averaged score.
 from __future__ import annotations
 
 import asyncio
+import math
+from collections import Counter
 from typing import TYPE_CHECKING
 
+from pydantic import BaseModel, ConfigDict
+
+from ..core.adapters.llm import QuotaExhaustedError
 from ..core.logging import get_logger
 from ..shared_models import CompetencyScore, MasteryLevel
-from .prompts import evaluate_answer_prompts
+from .prompts import evaluate_answer_prompts, evaluate_batch_prompts
 
 if TYPE_CHECKING:
+    from ..core.adapters.base import LLMAdapter
     from ..core.deps import Deps
     from ..shared_models import AnswerRecord, InterviewContext, PlannedQuestion
 
@@ -32,11 +38,31 @@ log = get_logger(__name__)
 
 # Bound concurrent per-question LLM calls: parallel enough to fit the stage
 # timeout on long interviews, small enough to stay under provider rate limits.
-_MAX_CONCURRENT_SCORING = 4
+_MAX_CONCURRENT_SCORING = 3
+
+
+class _BatchEvalItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    question_id: str
+    score: float
+    evidence: str
+
+
+class _BatchEvalResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    evaluations: list[_BatchEvalItem]
+
+
+def _validate_score(value: float) -> float:
+    """Validate finite score within the documented 0-5 range."""
+    numeric = float(value)
+    if not math.isfinite(numeric) or numeric < 0.0 or numeric > 5.0:
+        raise ValueError(f"evaluator: score {value!r} outside valid finite range 0..5")
+    return numeric
 
 
 def _clamp_score(value: float) -> float:
-    """Clamp a raw score into the documented 0-5 range."""
+    """Clamp a raw score into the documented 0-5 range (used when averaging)."""
     return max(0.0, min(5.0, float(value)))
 
 
@@ -56,21 +82,30 @@ def _answers_by_question(ctx: InterviewContext) -> dict[str, AnswerRecord]:
     return {a.question_id: a for a in ctx.answers}
 
 
+def _score_llm(deps: Deps) -> LLMAdapter:
+    return getattr(deps, "score_llm", None) or deps.llm
+
+
 async def _score_question(
     question: PlannedQuestion,
     answer: AnswerRecord,
     deps: Deps,
+    *,
+    llm: LLMAdapter | None = None,
 ) -> CompetencyScore:
     """Score a single answered question, forcing competency + deriving level.
 
     Unanswered questions never reach here — ``evaluate`` skips them (a
     competency we never probed must not read as weak; see its docstring).
     """
+    active_llm = llm or _score_llm(deps)
     system, user = evaluate_answer_prompts(question, answer.transcript)
-    raw = await deps.llm.complete_json(system=system, user=user, schema=CompetencyScore)
+    raw = await active_llm.complete_json(system=system, user=user, schema=CompetencyScore)
 
-    score = _clamp_score(raw.score)
-    evidence = raw.evidence or "Scored against the question rubric."
+    score = _validate_score(raw.score)
+    evidence = (raw.evidence or "").strip()
+    if not evidence:
+        raise ValueError(f"evaluator: blank evidence returned for question {question.id}")
 
     return CompetencyScore(
         competency=question.target_competency,
@@ -109,21 +144,18 @@ def _merge_by_competency(scores: list[CompetencyScore]) -> list[CompetencyScore]
     return merged
 
 
-async def evaluate(ctx: InterviewContext, deps: Deps) -> list[CompetencyScore]:
-    """Score every planned question and return de-duplicated competency scores.
+async def evaluate_with_details(
+    ctx: InterviewContext,
+    deps: Deps,
+    *,
+    semaphore: asyncio.Semaphore | None = None,
+) -> tuple[list[CompetencyScore], list[str]]:
+    """Score answered questions in batches with strict validation and targeted fallback.
 
-    Each ``CompetencyScore.competency`` equals the corresponding question's
-    ``target_competency`` — the mapping the report and the Prep Coach loop rely
-    on. Questions that were never answered (no record, or an empty transcript)
-    are SKIPPED rather than scored ``0.0``: a competency we never probed must
-    not read as a weak one (that would poison ``overall_score`` and tell the
-    Prep Coach to teach something the interview simply didn't reach). The
-    fraction actually covered is reported separately as ``ScoreCard.coverage_pct``.
-
-    Per-question failures are ISOLATED: one failed/malformed LLM call drops that
-    question's score (logged) instead of wiping the whole stage — a transient
-    provider error on question 7 must not discard questions 1-6. Calls run
-    concurrently (bounded) so long interviews fit inside the stage timeout.
+    Returns ``(competency_scores, warnings)``. Missing, duplicate, unknown,
+    non-finite, out-of-range, or blank-evidence batch entries are rejected and
+    retried individually ONLY for those affected question IDs under a shared
+    concurrency cap of <= 3. Never invents scores or evidence.
     """
     by_question = _answers_by_question(ctx)
     answered = [
@@ -132,22 +164,90 @@ async def evaluate(ctx: InterviewContext, deps: Deps) -> list[CompetencyScore]:
         if question.id in by_question
         and (by_question[question.id].transcript or "").strip()
     ]
+    if not answered:
+        return [], []
 
-    semaphore = asyncio.Semaphore(_MAX_CONCURRENT_SCORING)
+    max_conc = max(1, min(3, int(getattr(deps.settings, "score_max_concurrency", _MAX_CONCURRENT_SCORING))))
+    sem = semaphore or asyncio.Semaphore(max_conc)
+    batch_size = max(1, int(getattr(deps.settings, "score_batch_size", 5)))
+    llm = _score_llm(deps)
 
-    async def _score_one(question: PlannedQuestion, answer: AnswerRecord) -> CompetencyScore | None:
-        async with semaphore:
+    raw_scores_by_qid: dict[str, CompetencyScore] = {}
+    warnings: list[str] = []
+    quota_error: QuotaExhaustedError | None = None
+
+    async def _score_one(
+        question: PlannedQuestion, answer: AnswerRecord
+    ) -> tuple[str, CompetencyScore | None, Exception | None]:
+        async with sem:
             try:
-                return await _score_question(question, answer, deps)
-            except Exception:
+                cs = await _score_question(question, answer, deps, llm=llm)
+                return question.id, cs, None
+            except QuotaExhaustedError as exc:
+                return question.id, None, exc
+            except Exception as exc:
                 log.exception("evaluator: scoring failed for question %s; skipping", question.id)
-                return None
+                return question.id, None, exc
 
-    results = await asyncio.gather(*(_score_one(q, a) for q, a in answered))
-    raw_scores = [r for r in results if r is not None]
-    if answered and not raw_scores:
-        # Every per-question call failed — that is a stage failure, not a
-        # legitimately empty result; raise so run_score's guard degrades instead
-        # of persisting a zero-score "complete" card for an answered interview.
-        raise RuntimeError("evaluator: all per-question scoring calls failed")
-    return _merge_by_competency(raw_scores)
+    for start in range(0, len(answered), batch_size):
+        chunk = answered[start : start + batch_size]
+        chunk_by_qid = {q.id: q for q, _a in chunk}
+        if len(chunk) >= 2:
+            async with sem:
+                try:
+                    system, user = evaluate_batch_prompts([(q, a.transcript) for q, a in chunk])
+                    batch = await llm.complete_json(
+                        system=system, user=user, schema=_BatchEvalResponse
+                    )
+                    counts = Counter(item.question_id for item in batch.evaluations)
+                    for item in batch.evaluations:
+                        q = chunk_by_qid.get(item.question_id)
+                        if q is None or counts[item.question_id] != 1:
+                            continue
+                        try:
+                            score = _validate_score(item.score)
+                            evidence = (item.evidence or "").strip()
+                            if not evidence:
+                                continue
+                            raw_scores_by_qid[q.id] = CompetencyScore(
+                                competency=q.target_competency,
+                                score=score,
+                                evidence=evidence,
+                                level=level_for_score(score),
+                            )
+                        except ValueError:
+                            continue
+                except QuotaExhaustedError as exc:
+                    quota_error = exc
+                    log.error("evaluator: daily quota exhausted during batch scoring (%s)", exc)
+                    break
+                except Exception as exc:  # noqa: BLE001 - fall back to per-question scoring
+                    log.warning("evaluator: batch scoring failed (%s); falling back per-question", exc)
+
+        missing = [(q, a) for q, a in chunk if q.id not in raw_scores_by_qid]
+        if missing:
+            fallback_results = await asyncio.gather(*(_score_one(q, a) for q, a in missing))
+            for qid, cs, err in fallback_results:
+                if cs is not None:
+                    raw_scores_by_qid[qid] = cs
+                    continue
+                if isinstance(err, QuotaExhaustedError) and quota_error is None:
+                    quota_error = err
+                warnings.append(f"Evaluation failed for question {qid}.")
+
+        if quota_error is not None:
+            break
+
+    ordered_scores = [raw_scores_by_qid[q.id] for q, _a in answered if q.id in raw_scores_by_qid]
+    if answered and not ordered_scores:
+        if quota_error is not None:
+            raise quota_error
+        raise RuntimeError("evaluator: all scoring calls failed")
+
+    return _merge_by_competency(ordered_scores), warnings
+
+
+async def evaluate(ctx: InterviewContext, deps: Deps) -> list[CompetencyScore]:
+    """Score every planned question and return de-duplicated competency scores."""
+    scores, _warnings = await evaluate_with_details(ctx, deps)
+    return scores

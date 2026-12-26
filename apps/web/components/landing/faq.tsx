@@ -9,8 +9,8 @@ const ITEMS = [
     a: "English is the default, with first-class support for 10+ languages including Vietnamese, Spanish, Hindi, Bahasa, Portuguese and more. Each language is a pluggable pack, so coverage keeps growing — and you can interview for the same role in two languages.",
   },
   {
-    q: "Is it really free and open source?",
-    a: "Yes. The core is open source under Apache 2.0 — self-host it with your own model keys and own your data end to end. Add a language pack or new interviewer persona and contribute it back.",
+    q: "Who is Interview AI built for?",
+    a: "Interview AI is designed for college students, fresh graduates, active job seekers, experienced professionals, and career switchers who want realistic, voice-first interview practice with actionable feedback.",
   },
   {
     q: "What are the avatars?",

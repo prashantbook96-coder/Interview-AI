@@ -1,5 +1,5 @@
+import Link from "next/link";
 import { Container } from "@/components/ui/container";
-import { GITHUB_URL } from "@/lib/site";
 
 export function AnnouncementBar() {
   return (
@@ -10,16 +10,11 @@ export function AnnouncementBar() {
           className="inline-block h-[5px] w-[5px] rounded-full bg-accent"
         />
         <b className="font-semibold text-ink">
-          Open source &amp; self-hostable
+          Voice-first career readiness
         </b>
-        <a
-          href={GITHUB_URL}
-          target="_blank"
-          rel="noreferrer"
-          className="text-muted hover:text-ink"
-        >
-          ★ Star us on GitHub →
-        </a>
+        <Link href="/setup" className="text-muted hover:text-ink">
+          Start a realistic mock interview →
+        </Link>
       </Container>
     </div>
   );

@@ -25,11 +25,13 @@ class Settings(BaseSettings):
 
     # --- model overrides (swap models without code changes via env) ----------
     # Two tiers, per the prep/live/post split:
-    #   gemini_model      = analytic/background (prep, scoring) — newest Gemini 3
+    #   gemini_model      = analytic/background (prep) — newest Gemini 3
     #                       Flash (has "thinking"); verified for structured output.
+    #   gemini_model_score = low-latency scoring model (Phase 1 report path).
     #   gemini_model_live = the real-time interviewer — lowest-latency flash-lite.
     # Ids verified against the models API 2026-07-25 (project golden rule #6).
-    gemini_model: str = "gemini-3.6-flash"
+    gemini_model: str = "gemini-3.5-flash-lite"
+    gemini_model_score: str = "gemini-3.5-flash-lite"
     # Newest flash-lite. Gemini 3.x on the live path needs livekit-plugins-google
     # >=1.6, which threads the "thought_signature" through function-call turns
     # (1.5.x dropped it -> 400 INVALID_ARGUMENT after the first save_answer).
@@ -37,9 +39,10 @@ class Settings(BaseSettings):
     # calling must not change models under us. Override: GEMINI_MODEL_LIVE.
     gemini_model_live: str = "gemini-3.5-flash-lite"
     # Gemini native TTS — the fallback voice for languages Cartesia doesn't cover
-    # (e.g. Vietnamese). gemini-2.5-flash-preview-tts speaks 24 languages incl.
-    # vi-VN. Override via GEMINI_TTS_MODEL when a newer TTS model ships.
+    # (e.g. Vietnamese) and the preserved Hindi TTS path.
     gemini_tts_model: str = "gemini-2.5-flash-preview-tts"
+    # Deepgram Aura-2 English streaming TTS voice/model (DEEPGRAM_TTS_MODEL).
+    deepgram_tts_model: str = "aura-2-andromeda-en"
     # 2026-current OpenAI default. UNVERIFIED — no OpenAI key in this env; re-verify
     # the exact id + structured-output support before wiring billing (project
     # golden rule #6). Env-overridable via OPENAI_MODEL.
@@ -225,6 +228,21 @@ class Settings(BaseSettings):
     # or error the stage degrades to a valid fallback instead of failing the
     # whole scorecard. See post/__init__.py.
     score_stage_timeout_sec: float = 60.0
+    # Model-family thinking & output-token controls for scoring:
+    # - Gemini 3.x accepts thinking_level ("minimal" | "low");
+    # - Gemini 2.5 accepts integer thinking_budget (0 disables reasoning).
+    gemini_score_thinking_level: str = "minimal"
+    gemini_score_thinking_budget: int = 0
+    # 2048 tokens covers 5-question batch evaluation, while 4096 prevents
+    # mid-JSON truncation across 5 batch model answers (~140-160 words each).
+    gemini_score_eval_max_output_tokens: int = 2048
+    gemini_score_report_max_output_tokens: int = 4096
+    # Maximum simultaneous Gemini calls per scoring run (Wave 1 + fallback).
+    score_max_concurrency: int = 3
+    # Questions per batch evaluation / model-answer batch request.
+    score_batch_size: int = 5
+    # Bounded retry count for transient 429 RPM / 503 / 504 scoring errors.
+    score_llm_max_retries: int = 1
     # Closed-loop skill distiller (WP-10): when enabled, a scored interview
     # proposes a playbook delta into the review queue. OFF by default so tests
     # and local runs don't write drafts; enable in production via env.

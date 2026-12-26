@@ -74,6 +74,34 @@ def evaluate_answer_prompts(
     return system, user
 
 
+def evaluate_batch_prompts(
+    items: list[tuple[PlannedQuestion, str]],
+) -> tuple[str, str]:
+    """System/user prompts to batch-score answered questions in a single JSON call."""
+    system = (
+        "You are a rigorous, fair interview assessor. Score EACH candidate answer "
+        "below against its own question rubric on a 0-5 scale (0 = no relevant content, "
+        "3 = solid, 5 = exceptional). Weigh each rubric criterion by its weight. "
+        "Rules: "
+        "(1) Return one evaluation item for EVERY listed question_id, using the exact question_id string. "
+        "(2) Do not omit, invent, or duplicate question_ids. "
+        "(3) Cite concrete, verbatim-grounded evidence from that specific answer in the evidence field; "
+        "never invent facts not present in the transcript. "
+        "(4) Respond ONLY with the requested JSON schema."
+    )
+    blocks: list[str] = []
+    for q, answer_transcript in items:
+        blocks.append(
+            f"QUESTION_ID: {q.id}\n"
+            f"SECTION: {q.section}; DIFFICULTY: {q.difficulty}\n"
+            f"QUESTION:\n{_question_en(q)}\n"
+            f"RUBRIC:\n{_rubric_lines(q.rubric)}\n"
+            f"CANDIDATE ANSWER:\n{answer_transcript.strip()}"
+        )
+    user = "\n\n---\n\n".join(blocks)
+    return system, user
+
+
 # --- adversarial score verification ------------------------------------------
 
 
@@ -151,7 +179,7 @@ def model_answer_prompts(
         "You are an expert interview coach. Write a concise, strong model answer to "
         "the interview question below, tailored to this candidate's background so they "
         "can study and reuse it. Use a clear structure (e.g. STAR for behavioral). "
-        "Keep it under ~180 words. Respond with the model answer text only."
+        "Keep it under ~150 words. Respond with the model answer text only."
     )
     given = (
         f"\n\nCANDIDATE'S ACTUAL ANSWER (improve on this):\n{answer_transcript.strip()}"
@@ -165,6 +193,39 @@ def model_answer_prompts(
         f"QUESTION ({question.target_competency}):\n{_question_en(question)}"
         f"{given}"
     )
+    return system, user
+
+
+def model_answers_batch_prompts(
+    items: list[tuple[PlannedQuestion, str]],
+    candidate: CandidateProfile,
+) -> tuple[str, str]:
+    """System/user prompts to draft concise model answers for a batch of questions."""
+    system = (
+        "You are an expert interview coach. For EACH interview question below, write a "
+        "concise, strong model answer tailored to this candidate's background so they "
+        "can study and reuse it. Use a clear structure (e.g., STAR for behavioral). "
+        "Keep EACH answer concise at approximately 140-160 words. "
+        "Return one item for EVERY listed question_id using the exact question_id string, "
+        "with no duplicates or omissions. Respond ONLY with the requested JSON schema."
+    )
+    header = (
+        f"CANDIDATE: {candidate.headline} ({candidate.years_experience}y, "
+        f"{candidate.seniority})\n"
+        f"SKILLS: {', '.join(candidate.skills)}"
+    )
+    blocks = []
+    for q, answer_transcript in items:
+        given = (
+            f"\nCANDIDATE'S ACTUAL ANSWER (improve on this):\n{answer_transcript.strip()}"
+            if answer_transcript and answer_transcript.strip()
+            else ""
+        )
+        blocks.append(
+            f"QUESTION_ID: {q.id} ({q.target_competency})\n"
+            f"QUESTION:\n{_question_en(q)}{given}"
+        )
+    user = f"{header}\n\n" + "\n\n---\n\n".join(blocks)
     return system, user
 
 

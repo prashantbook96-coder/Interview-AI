@@ -26,28 +26,28 @@ const jetbrains = JetBrains_Mono({
 
 export const metadata = {
   metadataBase: new URL(
-    process.env.NEXT_PUBLIC_SITE_URL ?? "https://deepinterview.ai",
+    process.env.NEXT_PUBLIC_SITE_URL ?? "https://interviewai.app",
   ),
   title: {
-    default: "DeepInterview — Practice the interview out loud",
-    template: "%s · DeepInterview",
+    default: "Interview AI — Voice-First AI Mock Interview Platform",
+    template: "%s · Interview AI",
   },
   description:
-    "Open-source, voice-first AI mock interviews. DeepInterview reads your CV and the job, researches the company, runs an adaptive voice interview, then shows you exactly what to fix. English-first, 10+ languages.",
-  applicationName: "DeepInterview",
+    "An AI-powered, voice-first mock interview and career-readiness platform. Practice out loud with role-specific questions, adaptive follow-ups, and structured coaching.",
+  applicationName: "Interview AI",
   openGraph: {
-    title: "DeepInterview — Practice the interview out loud",
+    title: "Interview AI — Voice-First AI Mock Interview Platform",
     description:
-      "Open-source, voice-first AI mock interviews — practice out loud, then pass the real one.",
+      "An AI-powered, voice-first mock interview and career-readiness platform. Practice out loud, then pass the real one.",
     url: "/",
-    siteName: "DeepInterview",
+    siteName: "Interview AI",
     type: "website",
   },
   twitter: {
     card: "summary_large_image",
-    title: "DeepInterview — Practice the interview out loud",
+    title: "Interview AI — Voice-First AI Mock Interview Platform",
     description:
-      "Open-source, voice-first AI mock interviews — practice out loud, then pass the real one.",
+      "An AI-powered, voice-first mock interview and career-readiness platform. Practice out loud, then pass the real one.",
   },
 };
 

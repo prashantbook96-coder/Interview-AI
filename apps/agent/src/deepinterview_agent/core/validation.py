@@ -19,13 +19,19 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 
 if TYPE_CHECKING:
-    from ..shared_models import PrepRequest
+    from ..shared_models import (
+        CandidateProfileInput,
+        CompanyResearchStatus,
+        PrepIssue,
+        PrepRequest,
+    )
 
-__all__ = ["assess_text", "validate_prep_inputs"]
+__all__ = ["PrepInputAssessment", "assess_prep_inputs", "assess_text", "validate_prep_inputs"]
 
 # Minimum meaningful lengths (after stripping) per input kind.
 _MIN_LEN_CV = 30
@@ -181,38 +187,155 @@ def assess_text(text: str, *, kind: str, min_len: int) -> tuple[bool, str | None
     return True, None
 
 
-def validate_prep_inputs(
-    req: PrepRequest, *, cv_text: str | None = None
-) -> tuple[bool, list[str]]:
-    """Assess the CV, JD and company of a ``PrepRequest``.
+@dataclass
+class PrepInputAssessment:
+    """Structured validation outcome separating candidate/JD/company quality."""
 
-    ``cv_text`` is the fetched CV document text when available (preferred); when
-    omitted the raw ``req.cv_url`` string is assessed instead.
+    ok: bool
+    warnings: list[str] = field(default_factory=list)
+    issues: list[PrepIssue] = field(default_factory=list)
+    cv_ok: bool = False
+    profile_ok: bool = False
+    jd_ok: bool = False
+    company_ok: bool = False
+    company_status: CompanyResearchStatus = "skipped"
+    minimal_profile: bool = False
 
-    Returns ``(ok, warnings)``. ``ok`` is ``False`` only when BOTH the CV and the
-    JD are meaningless (→ the session is rejected); otherwise ``ok`` is ``True``
-    and ``warnings`` lists any individual junk field (including a junk company,
-    which also signals the caller to skip company research).
-    """
+
+def has_profile_input(profile: CandidateProfileInput | None) -> bool:
+    """True when candidate_profile supplies concrete candidate facts."""
+    if profile is None:
+        return False
+    return any(
+        [
+            bool((profile.name or "").strip()),
+            bool((profile.headline or "").strip()),
+            bool((profile.summary or "").strip()),
+            bool(profile.skills),
+            bool(profile.projects),
+            bool(profile.achievements),
+            bool(profile.education),
+            bool(profile.spoken_languages),
+            bool(profile.links),
+        ]
+    )
+
+
+def has_detailed_profile_input(profile: CandidateProfileInput | None) -> bool:
+    """True when candidate_profile supplies enough depth for full personalization without a CV."""
+    if profile is None:
+        return False
+    headline = (profile.headline or "").strip()
+    summary = (profile.summary or "").strip()
+    skills = [s.strip() for s in profile.skills if s and s.strip()]
+    projects = [
+        p
+        for p in profile.projects
+        if (p.name or "").strip() and ((p.description or "").strip() or p.tech)
+    ]
+    achievements = [a.strip() for a in profile.achievements if a and a.strip()]
+    education = [
+        e for e in profile.education if (e.institution or "").strip() or (e.degree or "").strip()
+    ]
+    has_narrative = len(headline) >= 8 or len(summary) >= 40
+    if has_narrative and (
+        len(skills) >= 3 or len(projects) >= 1 or len(achievements) >= 1 or len(education) >= 1
+    ):
+        return True
+    if len(projects) >= 1 and (len(skills) >= 2 or len(achievements) >= 1 or len(education) >= 1):
+        return True
+    return len(skills) >= 4 and (len(achievements) >= 1 or len(education) >= 1)
+
+
+def assess_prep_inputs(
+    req: PrepRequest,
+    *,
+    cv_text: str | None = None,
+    candidate_profile: CandidateProfileInput | None = None,
+) -> PrepInputAssessment:
+    """Assess CV, manual candidate profile, JD, and optional company inputs."""
+    from ..shared_models import PrepIssue
+
     warnings: list[str] = []
+    issues: list[PrepIssue] = []
 
     cv_input = cv_text if cv_text is not None else req.cv_url
     cv_ok, cv_reason = assess_text(cv_input, kind="cv", min_len=_MIN_LEN_CV)
-    jd_ok, jd_reason = assess_text(req.jd_text, kind="jd", min_len=_MIN_LEN_JD)
-    company_ok, company_reason = assess_text(
-        req.company, kind="company", min_len=_MIN_LEN_COMPANY
+    profile = (
+        candidate_profile
+        if candidate_profile is not None
+        else getattr(req, "candidate_profile", None)
     )
+    profile_ok = has_profile_input(profile)
+    detailed_profile = has_detailed_profile_input(profile)
+    jd_ok, jd_reason = assess_text(req.jd_text, kind="jd", min_len=_MIN_LEN_JD)
 
-    # Both core inputs junk -> wholly meaningless: reject with both reasons.
-    if not cv_ok and not jd_ok:
+    company_stripped = (req.company or "").strip()
+    if not company_stripped:
+        company_ok = False
+        company_reason = None
+        company_status: CompanyResearchStatus = "skipped"
+    else:
+        company_ok, company_reason = assess_text(
+            req.company, kind="company", min_len=_MIN_LEN_COMPANY
+        )
+        company_status = "pending" if company_ok else "unavailable"
+
+    if not cv_ok and not profile_ok and not jd_ok:
         reasons = [r for r in (cv_reason, jd_reason) if r]
-        return False, reasons
+        for r in reasons:
+            issues.append(PrepIssue(kind="input_missing", stage="validation", message=r))
+        return PrepInputAssessment(
+            ok=False,
+            warnings=reasons,
+            issues=issues,
+            cv_ok=cv_ok,
+            profile_ok=profile_ok,
+            jd_ok=jd_ok,
+            company_ok=company_ok,
+            company_status=company_status,
+            minimal_profile=True,
+        )
 
-    if not cv_ok and cv_reason:
-        warnings.append(cv_reason)
+    minimal_profile = not (cv_ok or detailed_profile)
+    if not cv_ok:
+        if profile_ok and not detailed_profile:
+            msg = "No CV supplied; proceeding with candidate-provided profile (minimal profile)."
+            issues.append(PrepIssue(kind="input_missing", stage="cv_analysis", message=msg))
+        elif not profile_ok and cv_reason:
+            warnings.append(cv_reason)
+            issues.append(PrepIssue(kind="input_missing", stage="cv_analysis", message=cv_reason))
+
     if not jd_ok and jd_reason:
         warnings.append(jd_reason)
-    if not company_ok and company_reason:
+        issues.append(PrepIssue(kind="input_warning", stage="jd_analysis", message=jd_reason))
+    if company_stripped and not company_ok and company_reason:
         warnings.append(company_reason)
+        issues.append(
+            PrepIssue(kind="input_warning", stage="company_research", message=company_reason)
+        )
 
-    return True, warnings
+    return PrepInputAssessment(
+        ok=True,
+        warnings=warnings,
+        issues=issues,
+        cv_ok=cv_ok,
+        profile_ok=profile_ok,
+        jd_ok=jd_ok,
+        company_ok=company_ok,
+        company_status=company_status,
+        minimal_profile=minimal_profile,
+    )
+
+
+def validate_prep_inputs(
+    req: PrepRequest,
+    *,
+    cv_text: str | None = None,
+    candidate_profile: CandidateProfileInput | None = None,
+) -> tuple[bool, list[str]]:
+    """Assess the CV, JD and optional company of a ``PrepRequest``."""
+    assessment = assess_prep_inputs(
+        req, cv_text=cv_text, candidate_profile=candidate_profile
+    )
+    return assessment.ok, assessment.warnings

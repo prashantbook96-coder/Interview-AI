@@ -25,15 +25,17 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING
 
+from ..core.adapters.llm import QuotaExhaustedError
 from ..core.logging import get_logger
 from ..core.tracing import add_event, start_span, start_trace
-from ..shared_models import LanguageReport, ScoreCard
-from .evaluator import evaluate
+from ..shared_models import LanguageReport, ModelAnswer, ScoreCard
+from .evaluator import evaluate, evaluate_with_details
 from .language_coach import coach
 from .report import (
     _coverage_pct,
     _overall_score,
     _weak_competencies,
+    draft_model_answers_with_details,
     generate_report,
 )
 from .verifier import verify_scores
@@ -118,29 +120,54 @@ def _degraded_scorecard(
     ctx: InterviewContext,
     comp_scores: list[CompetencyScore],
     lang_report: LanguageReport,
+    *,
+    model_answers: list[ModelAnswer] | None = None,
+    warnings: list[str] | None = None,
 ) -> ScoreCard:
-    """A valid ScoreCard assembled WITHOUT the LLM narrative.
+    """A valid ScoreCard assembled when narrative or partial stages fail.
 
-    Used when report generation (the narrative + model-answer LLM calls) fails
-    but competency scoring and/or the language report succeeded. Preserves the
-    numbers already computed so a transient model error never discards a
-    completed interview's work.
+    Preserves validated competency scores and any model answers already
+    generated so transient failures never discard completed work, while
+    marking ``degraded=True`` with actionable warnings.
     """
+    notes = list(warnings or [])
+    if not notes:
+        notes = ["Report narrative synthesis was temporarily unavailable."]
     return ScoreCard(
         overall_score=_overall_score(comp_scores),
         competency_scores=comp_scores,
         strengths=[],
         weaknesses=[],
         weak_competencies=_weak_competencies(comp_scores),
-        model_answers=[],
+        model_answers=list(model_answers or []),
         next_steps=["Re-run scoring to generate the full written report."],
         language_report=lang_report,
         summary=(
             "Partial scorecard: detailed report generation was temporarily "
-            "unavailable. Competency scores are preserved; re-run scoring for "
-            "the full narrative and model answers."
+            "unavailable. Validated scores are preserved; re-run scoring for "
+            "the complete narrative and model answers."
         ),
         coverage_pct=_coverage_pct(ctx),
+        degraded=True,
+        scoring_warnings=notes,
+    )
+
+
+def _failed_scorecard(ctx: InterviewContext, reason: str) -> ScoreCard:
+    """Non-persisted response card returned when critical evaluation fails."""
+    return ScoreCard(
+        overall_score=0.0,
+        competency_scores=[],
+        strengths=[],
+        weaknesses=[],
+        weak_competencies=[],
+        model_answers=[],
+        next_steps=["Re-run scoring once the model provider is available."],
+        language_report=_fallback_language_report(),
+        summary=reason,
+        coverage_pct=_coverage_pct(ctx),
+        degraded=True,
+        scoring_warnings=[reason],
     )
 
 
@@ -155,6 +182,21 @@ async def _guarded(coro, *, label: str, timeout: float):
     except Exception:
         log.exception("post: scoring stage %r failed; degrading", label)
         return None
+
+
+async def _guarded_stage(coro, *, label: str, timeout: float) -> tuple[object | None, str | None]:
+    """Like ``_guarded`` but also returns a concise failure reason for warnings."""
+    try:
+        return await asyncio.wait_for(coro, timeout=timeout), None
+    except QuotaExhaustedError as exc:
+        log.error("post: scoring stage %r hit daily quota (%s)", label, exc)
+        return None, f"{label} hit provider daily quota."
+    except TimeoutError:
+        log.error("post: scoring stage %r timed out after %.1fs", label, timeout)
+        return None, f"{label} timed out."
+    except Exception as exc:
+        log.exception("post: scoring stage %r failed (%s); degrading", label, type(exc).__name__)
+        return None, f"{label} was temporarily unavailable."
 
 
 async def _maybe_distill_skill(session_id: str, deps: Deps) -> None:
@@ -209,55 +251,125 @@ async def run_score(req: ScoreRequest, deps: Deps) -> ScoreCard:
         return await _run_score_locked(req, deps)
 
 
+_DEFAULT_EVALUATE = evaluate
+_DEFAULT_COACH = coach
+_DEFAULT_GENERATE_REPORT = generate_report
+
+
+def _merge_warnings(*groups: list[str]) -> list[str]:
+    seen: set[str] = set()
+    merged: list[str] = []
+    for group in groups:
+        for item in group:
+            text = (item or "").strip()
+            if text and text not in seen:
+                seen.add(text)
+                merged.append(text)
+    return merged
+
+
 async def _run_score_locked(req: ScoreRequest, deps: Deps) -> ScoreCard:
-    # Idempotency: scoring re-runs the full paid LLM pipeline, so a retry /
-    # double-click against an already-scored session returns the persisted card
-    # instead of re-billing and overwriting it.
+    # Idempotency: an already-succeeded ("complete", non-degraded) scorecard is
+    # returned without re-billing. Degraded or failed scorings can be retried.
     view = await deps.repo.get_session_view(req.session_id)
-    if view is not None and view.status == "complete" and view.scorecard is not None:
+    if (
+        view is not None
+        and view.status == "complete"
+        and view.scorecard is not None
+        and not view.scorecard.degraded
+    ):
         log.info("post: session %s already scored; returning persisted card", req.session_id)
         return view.scorecard
 
     ctx = await deps.repo.load_context(req.session_id)
     if ctx is None:
-        # No context to score. Returning (rather than persisting) is correct for
-        # both an unknown session (nothing to write) and a prep-errored session
-        # (don't overwrite its "error" status with "complete").
         return _missing_context_scorecard(req.session_id)
 
-    # An answer only counts if it carries a non-empty transcript: the live
-    # save_answer tool can record empty or unmatched answers that would pass a
-    # bare list-truthiness check yet be unscorable (-> blank "complete" card).
     if not any((a.transcript or "").strip() for a in ctx.answers):
-        # A context exists but no answers were captured (interview ended before
-        # any question was answered, or answers never persisted). Do NOT run the
-        # LLM scoring stages or mark the session "complete" with a blank card —
-        # that yields a misleading all-zeros report. Flag it "no_answers" so the
-        # UI shows an honest empty state, and persist NO scorecard.
         log.info("post: session %s has no answers; skipping scoring (no_answers)", req.session_id)
         await deps.repo.update_status(req.session_id, "no_answers")
         return _no_answers_scorecard(req.session_id)
 
     timeout = deps.settings.score_stage_timeout_sec
+    max_conc = max(1, min(3, int(getattr(deps.settings, "score_max_concurrency", 3))))
+    semaphore = asyncio.Semaphore(max_conc)
 
-    # Trace the scoring work so `deepinterview traces` and GET /api/traces show
-    # per-stage spans + LLM calls for this session. No-op when disabled.
+    await deps.repo.update_status(req.session_id, "scoring")
+
     with start_trace("score", session_id=req.session_id):
-        with start_span("post.evaluate"):
-            comp_scores = await _guarded(evaluate(ctx, deps), label="evaluate", timeout=timeout)
-        if comp_scores is None:
-            # The WHOLE evaluate stage failed for an interview that HAS answers
-            # (per-question failures are isolated inside evaluate; None means the
-            # stage itself died). Persisting a zero-score card as "complete" would
-            # misreport an answered interview as scoring 0 — mark the session
-            # errored (retriable: a later /api/score re-runs from the same context)
-            # and return a well-formed card without persisting it.
-            log.error("post: evaluate stage failed for %s; marking error (no card persisted)", req.session_id)
-            await deps.repo.update_status(req.session_id, "error")
-            return _degraded_scorecard(ctx, [], _fallback_language_report())
+        async def _run_eval() -> tuple[object | None, str | None]:
+            with start_span("post.evaluate"):
+                if evaluate is _DEFAULT_EVALUATE:
+                    return await _guarded_stage(
+                        evaluate_with_details(ctx, deps, semaphore=semaphore),
+                        label="evaluate",
+                        timeout=timeout,
+                    )
+                res, err = await _guarded_stage(
+                    evaluate(ctx, deps), label="evaluate", timeout=timeout
+                )
+                return ((res, []) if res is not None else None), err
 
-        # Optional adversarial calibration pass (gated, OFF by default). Guarded so a
-        # verifier failure leaves the evaluated scores untouched rather than degrading.
+        async def _run_coach() -> tuple[object | None, str | None]:
+            with start_span("post.coach"):
+                if coach is _DEFAULT_COACH:
+                    return await _guarded_stage(
+                        coach(ctx, deps, semaphore=semaphore),
+                        label="coach",
+                        timeout=timeout,
+                    )
+                return await _guarded_stage(coach(ctx, deps), label="coach", timeout=timeout)
+
+        async def _run_model_answers() -> tuple[object | None, str | None]:
+            if generate_report is not _DEFAULT_GENERATE_REPORT:
+                return ([], []), None
+            with start_span("post.model_answers"):
+                return await _guarded_stage(
+                    draft_model_answers_with_details(ctx, deps, semaphore=semaphore),
+                    label="model_answers",
+                    timeout=timeout,
+                )
+
+        # Wave 1: run evaluation, language coaching, and batch model-answer
+        # generation concurrently under a shared concurrency semaphore (<= 3).
+        (eval_res, eval_err), (coach_res, coach_err), (ans_res, ans_err) = await asyncio.gather(
+            _run_eval(),
+            _run_coach(),
+            _run_model_answers(),
+        )
+
+        if eval_res is None:
+            log.error(
+                "post: evaluate stage failed for %s; marking scoring_failed (no card persisted)",
+                req.session_id,
+            )
+            await deps.repo.update_status(req.session_id, "scoring_failed")
+            return _failed_scorecard(
+                ctx,
+                eval_err or "Scoring failed because answer evaluation could not complete.",
+            )
+
+        comp_scores, eval_warnings = eval_res  # type: ignore[misc]
+        warnings = list(eval_warnings)
+
+        if coach_res is None:
+            lang_report = _fallback_language_report()
+            if coach_err:
+                warnings.append(coach_err)
+        else:
+            lang_report = coach_res  # type: ignore[assignment]
+
+        precomputed_answers: list[ModelAnswer] | None = None
+        if generate_report is _DEFAULT_GENERATE_REPORT:
+            if ans_res is None:
+                precomputed_answers = []
+                if ans_err:
+                    warnings.append(ans_err)
+            else:
+                precomputed_answers, ans_warnings = ans_res  # type: ignore[misc]
+                warnings.extend(ans_warnings)
+
+        # Optional adversarial calibration pass (gated, OFF by default).
         if deps.settings.enable_score_verifier:
             with start_span("post.verify"):
                 verified = await _guarded(
@@ -266,25 +378,59 @@ async def _run_score_locked(req: ScoreRequest, deps: Deps) -> ScoreCard:
             if verified is not None:
                 comp_scores = verified
 
-        with start_span("post.coach"):
-            lang_report = await _guarded(coach(ctx, deps), label="coach", timeout=timeout)
-        if lang_report is None:
-            lang_report = _fallback_language_report()
-
+        # Wave 2: synthesize report narrative from validated Wave 1 outputs.
         with start_span("post.report"):
-            scorecard = await _guarded(
-                generate_report(ctx, comp_scores, lang_report, deps),
-                label="generate_report",
-                timeout=timeout,
-            )
-        if scorecard is None:
-            scorecard = _degraded_scorecard(ctx, comp_scores, lang_report)
+            if generate_report is _DEFAULT_GENERATE_REPORT:
+                scorecard_res, report_err = await _guarded_stage(
+                    generate_report(
+                        ctx,
+                        comp_scores,
+                        lang_report,
+                        deps,
+                        precomputed_model_answers=precomputed_answers,
+                        precomputed_answer_warnings=[],
+                        semaphore=semaphore,
+                    ),
+                    label="generate_report",
+                    timeout=timeout,
+                )
+            else:
+                scorecard_res, report_err = await _guarded_stage(
+                    generate_report(ctx, comp_scores, lang_report, deps),
+                    label="generate_report",
+                    timeout=timeout,
+                )
 
-        await deps.repo.save_scorecard(req.session_id, scorecard)
-        await deps.repo.update_status(req.session_id, "complete")
+        if scorecard_res is None:
+            if report_err:
+                warnings.append(report_err)
+            scorecard = _degraded_scorecard(
+                ctx,
+                comp_scores,
+                lang_report,
+                model_answers=precomputed_answers,
+                warnings=warnings,
+            )
+        else:
+            scorecard = scorecard_res  # type: ignore[assignment]
+            combined = _merge_warnings(warnings, list(scorecard.scoring_warnings))
+            if combined or scorecard.degraded:
+                scorecard = scorecard.model_copy(
+                    update={"degraded": True, "scoring_warnings": combined}
+                )
+
+        final_status = "degraded" if scorecard.degraded else "complete"
+        with start_span("post.persist"):
+            await deps.repo.save_scorecard(req.session_id, scorecard)
+            await deps.repo.update_status(req.session_id, final_status)
         add_event(
             "score.complete",
-            {"overall": scorecard.overall_score, "competencies": len(scorecard.competency_scores)},
+            {
+                "overall": scorecard.overall_score,
+                "competencies": len(scorecard.competency_scores),
+                "degraded": scorecard.degraded,
+                "status": final_status,
+            },
         )
 
         # Closed-loop (WP-10): propose a reusable playbook delta. Off by default,

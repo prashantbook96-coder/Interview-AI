@@ -56,6 +56,52 @@
     },
     "raw_text": {
       "type": "string"
+    },
+    "qualifications": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "evidence": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "section": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "quote": {
+            "type": "string"
+          },
+          "confidence": {
+            "type": "string",
+            "enum": [
+              "explicit",
+              "uncertain"
+            ]
+          }
+        },
+        "required": [
+          "quote"
+        ]
+      }
+    },
+    "extraction_status": {
+      "type": "string",
+      "enum": [
+        "complete",
+        "partial",
+        "failed",
+        "legacy_unknown"
+      ]
     }
   },
   "required": [

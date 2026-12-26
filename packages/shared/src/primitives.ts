@@ -61,3 +61,89 @@ export const LanguageModeSchema = z.object({
   mixed: z.boolean(),
 });
 export type LanguageMode = z.infer<typeof LanguageModeSchema>;
+
+export const ExecutionModeSchema = z.enum(["real", "demo"]);
+export type ExecutionMode = z.infer<typeof ExecutionModeSchema>;
+
+export const PersistedExecutionModeSchema = z.enum([
+  "real",
+  "demo",
+  "legacy_unknown",
+]);
+export type PersistedExecutionMode = z.infer<
+  typeof PersistedExecutionModeSchema
+>;
+
+export const ProvenanceSourceSchema = z.enum([
+  "candidate_provided",
+  "ai_extracted",
+  "candidate_confirmed",
+]);
+export type ProvenanceSource = z.infer<typeof ProvenanceSourceSchema>;
+
+export const CandidateSenioritySchema = z.enum([
+  "intern",
+  "junior",
+  "mid",
+  "senior",
+  "staff",
+  "principal",
+  "unknown",
+]);
+export type CandidateSeniority = z.infer<typeof CandidateSenioritySchema>;
+
+export const PrepStatusSchema = z.enum([
+  "pending",
+  "complete",
+  "partial",
+  "failed",
+  "rejected",
+  "demo",
+  "legacy_unknown",
+]);
+export type PrepStatus = z.infer<typeof PrepStatusSchema>;
+
+export const PersonalizationStatusSchema = z.enum([
+  "complete",
+  "partial",
+  "none",
+  "legacy_unknown",
+]);
+export type PersonalizationStatus = z.infer<typeof PersonalizationStatusSchema>;
+
+export const CompanyResearchStatusSchema = z.enum([
+  "pending",
+  "ok",
+  "skipped",
+  "unavailable",
+  "failed",
+  "legacy_unknown",
+]);
+export type CompanyResearchStatus = z.infer<typeof CompanyResearchStatusSchema>;
+
+export const JdExtractionStatusSchema = z.enum([
+  "complete",
+  "partial",
+  "failed",
+  "legacy_unknown",
+]);
+export type JdExtractionStatus = z.infer<typeof JdExtractionStatusSchema>;
+
+export const PrepIssueKindSchema = z.enum([
+  "input_warning",
+  "input_missing",
+  "provider_quota",
+  "provider_unavailable",
+  "provider_mock_blocked",
+  "extraction_partial",
+]);
+export type PrepIssueKind = z.infer<typeof PrepIssueKindSchema>;
+
+export const PrepIssueSchema = z.object({
+  kind: PrepIssueKindSchema,
+  stage: z.string(),
+  message: z.string(),
+  retryable: z.boolean().optional(),
+});
+export type PrepIssue = z.infer<typeof PrepIssueSchema>;
+export const PrepIssuesSchema = z.array(PrepIssueSchema);

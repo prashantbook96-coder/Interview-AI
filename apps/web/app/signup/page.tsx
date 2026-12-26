@@ -18,6 +18,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Eyebrow } from "@/components/ui/eyebrow";
+import { BrandMark } from "@/components/ui/brand-mark";
 import { Spinner } from "@/components/ui/spinner";
 
 export default function SignupPage() {
@@ -58,7 +59,10 @@ export default function SignupPage() {
 
   return (
     <main className="mx-auto flex min-h-screen max-w-[440px] flex-col justify-center px-6 py-16">
-      <Eyebrow>{t(messages, "common.appName")}</Eyebrow>
+      <Link href="/" className="inline-flex items-center gap-2 no-underline">
+        <BrandMark size={20} />
+        <Eyebrow>{t(messages, "common.appName")}</Eyebrow>
+      </Link>
       <Card className="mt-3">
         <CardHeader>
           <CardTitle>{t(messages, "auth.signupTitle")}</CardTitle>

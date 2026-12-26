@@ -2,24 +2,36 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import {
+  SessionViewSchema,
+  resolveSessionLifecycle,
+  type SessionView,
+} from "@/lib/session";
+
+const BACKOFF_MS = [750, 1000, 1500, 2000] as const;
+
+export function shouldStopScoringPoll(view: SessionView): boolean {
+  if (view.status === "prep") return false;
+  const lifecycle = resolveSessionLifecycle(view);
+  if (lifecycle.report_available) return true;
+  return (
+    lifecycle.scoring_status !== "pending" &&
+    lifecycle.scoring_status !== "in_progress"
+  );
+}
 
 /**
- * Re-runs the server component (which re-fetches the session view) on an
- * interval while the session is still in flight, so the report flips to the
- * real result the moment it's ready — without the user refreshing.
- *
- * Polling is BOUNDED. A session only leaves its non-terminal state because
- * something else writes to it (the voice worker at shutdown, or the scoring
- * stage), and when that something is broken or was never running, an unbounded
- * poll spins forever behind a spinner that claims progress — the "Grading your
- * interview" hang in issue #67. After `stopAfterMs` the interval is cleared and
- * `stalledMessage` is shown, so a stuck pipeline looks stuck.
+ * Lightweight bounded JSON poller for in-flight prep/scoring sessions.
+ * Polls `/api/session/[id]` with bounded backoff and calls `router.refresh()`
+ * once when the session reaches a terminal state or a persisted report is ready.
  */
 export function ScoringPoll({
-  intervalMs = 2500,
+  sessionId,
+  intervalMs = 750,
   stopAfterMs = 120_000,
   stalledMessage,
 }: {
+  sessionId?: string;
   intervalMs?: number;
   stopAfterMs?: number;
   stalledMessage?: string;
@@ -29,13 +41,65 @@ export function ScoringPoll({
 
   useEffect(() => {
     if (stalled) return;
-    const poll = setInterval(() => router.refresh(), intervalMs);
-    const deadline = setTimeout(() => setStalled(true), stopAfterMs);
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let attempt = 0;
+
+    const deadline = setTimeout(() => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+      setStalled(true);
+    }, stopAfterMs);
+
+    if (!sessionId) {
+      const legacyPoll = setInterval(() => router.refresh(), intervalMs);
+      return () => {
+        clearInterval(legacyPoll);
+        clearTimeout(deadline);
+      };
+    }
+
+    const scheduleNext = () => {
+      if (cancelled) return;
+      const delay =
+        attempt === 0
+          ? intervalMs
+          : (BACKOFF_MS[Math.min(attempt, BACKOFF_MS.length - 1)] ?? 2000);
+      attempt += 1;
+      timer = setTimeout(() => {
+        void pollOnce();
+      }, delay);
+    };
+
+    const pollOnce = async () => {
+      if (cancelled) return;
+      try {
+        const res = await fetch(`/api/session/${encodeURIComponent(sessionId)}`, {
+          cache: "no-store",
+        });
+        if (res.ok) {
+          const parsed = SessionViewSchema.safeParse(await res.json());
+          if (parsed.success && shouldStopScoringPoll(parsed.data)) {
+            cancelled = true;
+            clearTimeout(deadline);
+            router.refresh();
+            return;
+          }
+        }
+      } catch {
+        // Keep polling until stopAfterMs deadline on transient network blips.
+      }
+      scheduleNext();
+    };
+
+    scheduleNext();
+
     return () => {
-      clearInterval(poll);
+      cancelled = true;
+      if (timer) clearTimeout(timer);
       clearTimeout(deadline);
     };
-  }, [router, intervalMs, stopAfterMs, stalled]);
+  }, [router, sessionId, intervalMs, stopAfterMs, stalled]);
 
   if (!stalled || !stalledMessage) return null;
   return (

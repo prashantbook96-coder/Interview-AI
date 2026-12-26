@@ -124,6 +124,15 @@
         "coverage_pct": {
           "default": 1,
           "type": "number"
+        },
+        "degraded": {
+          "type": "boolean"
+        },
+        "scoring_warnings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       },
       "required": [

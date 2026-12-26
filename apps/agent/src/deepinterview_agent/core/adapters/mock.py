@@ -97,6 +97,17 @@ def build_mock(schema: type[BaseModel]) -> BaseModel:
 class MockLLM:
     """Deterministic LLM: canned text and schema-valid structured output."""
 
+    def __init__(
+        self,
+        *,
+        _adapter_kind: str = "mock_direct",
+        _provider: str = "mock",
+        _fallback_reason: str | None = "Direct MockLLM instance.",
+    ) -> None:
+        self._adapter_kind = _adapter_kind
+        self._provider = _provider
+        self._fallback_reason = _fallback_reason
+
     async def complete_text(self, *, system: str, user: str) -> str:
         return "This is a deterministic mock completion."
 
@@ -106,6 +117,17 @@ class MockLLM:
 
 class MockSearch:
     """Deterministic search returning a fixed, query-derived result set."""
+
+    def __init__(
+        self,
+        *,
+        _adapter_kind: str = "mock_direct",
+        _provider: str = "mock",
+        _fallback_reason: str | None = "Direct MockSearch instance.",
+    ) -> None:
+        self._adapter_kind = _adapter_kind
+        self._provider = _provider
+        self._fallback_reason = _fallback_reason
 
     async def search(
         self, query: str, *, lang: str = "en", max_results: int = 6

@@ -18,6 +18,8 @@ scoring are deferred to a shutdown callback so they never block a turn.
 
 from __future__ import annotations
 
+import threading
+
 from livekit.agents import (
     AgentSession,
     JobContext,
@@ -135,7 +137,7 @@ def wire_transcript_capture(
 # nova-3 and Cartesia sonic-3 are multilingual; codes default to English when a
 # language isn't mapped. `mixed` (code-switching) uses Deepgram's "multi" model.
 _STT_LANG = {"en": "en", "vi": "vi", "es": "es", "zh": "zh", "fr": "fr", "de": "de", "ja": "ja"}
-_TTS_LANG = {"en": "en", "vi": "vi", "es": "es", "zh": "zh", "fr": "fr", "de": "de", "ja": "ja"}
+_TTS_LANG = {"en": "en", "vi": "vi", "es": "es", "zh": "zh", "fr": "fr", "de": "de", "ja": "ja", "hi": "hi"}
 
 
 def _stt_lang(language: str, mixed: bool) -> str:
@@ -238,7 +240,7 @@ def build_stt(settings, language="en", mixed=False, vad=None):
     return _deepgram_stt(lang, model)
 
 
-def _require_live_providers(settings) -> None:
+def _require_live_providers(settings, language: str | None = None) -> None:
     """Fail fast when a selected real live provider is missing its credential.
 
     The live loop cannot recover from a missing/typo'd key mid-call — the
@@ -258,11 +260,19 @@ def _require_live_providers(settings) -> None:
         missing.append("DEEPGRAM_API_KEY (STT_PROVIDER=deepgram)")
     elif stt == "soniox" and not settings.soniox_api_key:
         missing.append("SONIOX_API_KEY (STT_PROVIDER=soniox)")
-    tts = (settings.tts_provider or "").lower()
+    tts = _provider(settings, "tts")
+    norm_lang = _normalize_language(language) if language else ""
     if tts == "cartesia" and not settings.cartesia_api_key:
         missing.append("CARTESIA_API_KEY (TTS_PROVIDER=cartesia)")
     elif tts == "elevenlabs" and not settings.elevenlabs_api_key:
         missing.append("ELEVENLABS_API_KEY (TTS_PROVIDER=elevenlabs)")
+    elif tts == "gemini" and not settings.gemini_api_key:
+        missing.append("GEMINI_API_KEY (TTS_PROVIDER=gemini)")
+    elif tts == "deepgram":
+        if not settings.deepgram_api_key:
+            missing.append("DEEPGRAM_API_KEY (TTS_PROVIDER=deepgram)")
+        if norm_lang == "hi" and not settings.gemini_api_key:
+            missing.append("GEMINI_API_KEY (Hindi TTS under TTS_PROVIDER=deepgram)")
     missing.extend(_unreachable_local_providers(settings))
     if missing:
         raise RuntimeError(
@@ -430,22 +440,134 @@ def _local_kokoro_tts(settings, language="en"):
     )
 
 
+_DEEPGRAM_TTS_LANGS = frozenset({"en"})
+_GEMINI_TTS_LANGS = frozenset(
+    {
+        "en",
+        "hi",
+        "vi",
+        "es",
+        "zh",
+        "id",
+        "pt",
+        "fr",
+        "de",
+        "ja",
+        "ko",
+        "it",
+        "nl",
+        "pl",
+        "ru",
+        "tr",
+        "ar",
+        "bn",
+        "mr",
+        "ta",
+        "te",
+        "th",
+        "uk",
+        "ro",
+    }
+)
+
+
+def _normalize_language(language: str | None) -> str:
+    base = (language or "en").strip().lower().replace("_", "-")
+    return base.split("-")[0] or "en"
+
+
+def _build_deepgram_tts(settings, language: str = "en"):
+    """Build a streaming Deepgram TTS instance for English interviews."""
+    lang = _normalize_language(language)
+    if lang not in _DEEPGRAM_TTS_LANGS:
+        raise RuntimeError(
+            f"Deepgram TTS only supports English ('en'); unsupported language {language!r}."
+        )
+    if not getattr(settings, "deepgram_api_key", None):
+        raise RuntimeError(
+            "Deepgram TTS requires DEEPGRAM_API_KEY (set DEEPGRAM_API_KEY or choose another TTS_PROVIDER)."
+        )
+    configured_model = getattr(settings, "deepgram_tts_model", None)
+    model = "aura-2-andromeda-en" if configured_model is None else configured_model.strip()
+    if not model:
+        raise RuntimeError("Deepgram TTS requires a non-empty DEEPGRAM_TTS_MODEL.")
+    try:
+        from livekit.plugins import deepgram
+    except ImportError as exc:
+        raise RuntimeError(
+            "Deepgram TTS requires livekit-plugins-deepgram with TTS support."
+        ) from exc
+    tts_cls = getattr(deepgram, "TTS", None)
+    if tts_cls is None:
+        raise RuntimeError(
+            "Deepgram TTS requires livekit-plugins-deepgram with TTS support."
+        )
+    instance = tts_cls(api_key=settings.deepgram_api_key, model=model)
+    if not getattr(getattr(instance, "capabilities", None), "streaming", False):
+        raise RuntimeError("Configured Deepgram TTS instance does not support streaming.")
+    return instance
+
+
+def _build_gemini_tts(settings, language: str = "en"):
+    """Build a LiveKit GeminiTTS instance using ``settings.gemini_tts_model``."""
+    lang = _normalize_language(language)
+    if lang not in _GEMINI_TTS_LANGS:
+        raise RuntimeError(f"Gemini TTS does not support language {language!r}.")
+    if not settings.gemini_api_key:
+        raise RuntimeError(
+            "Gemini TTS requires GEMINI_API_KEY (set GEMINI_API_KEY or choose another TTS_PROVIDER)."
+        )
+    model = (getattr(settings, "gemini_tts_model", None) or "").strip()
+    if not model:
+        raise RuntimeError("Gemini TTS requires a non-empty GEMINI_TTS_MODEL.")
+    try:
+        from livekit.plugins.google.beta import GeminiTTS
+    except ImportError as exc:
+        raise RuntimeError(
+            "Gemini TTS requires livekit-plugins-google with GeminiTTS support."
+        ) from exc
+    return GeminiTTS(model=model, api_key=settings.gemini_api_key)
+
+
 def build_tts(settings, language="en"):
-    lang = _TTS_LANG.get(language, "en")
+    norm_lang = _normalize_language(language)
+    lang = _TTS_LANG.get(norm_lang, "en")
     provider = _provider(settings, "tts")
-    needs_non_cartesia = language not in _CARTESIA_LANGS
+    needs_non_cartesia = norm_lang not in _CARTESIA_LANGS
 
     # Local path first: an explicit local selection must never be silently
     # overridden by the cloud language-routing chain below. Kokoro can't speak
     # every language we support, so an unsupported one falls through to the
     # cloud voices rather than reading the text in the wrong language.
     if provider in _LOCAL_TTS:
-        if language in _KOKORO_VOICE or settings.kokoro_voice:
-            return _local_kokoro_tts(settings, language)
+        if norm_lang in _KOKORO_VOICE or settings.kokoro_voice:
+            return _local_kokoro_tts(settings, norm_lang)
         log.warning(
             "build_tts: Kokoro has no voice for %r; falling back to a cloud voice. "
             "Set KOKORO_VOICE to force a specific one.",
             language,
+        )
+
+    # Explicit Gemini TTS selection: fail loudly if unavailable rather than
+    # falling back to Cartesia.
+    if provider == "gemini":
+        return _build_gemini_tts(settings, norm_lang)
+
+    # Language-aware Deepgram streaming TTS selection: English runs on Deepgram
+    # streaming WebSocket TTS, Hindi preserves Gemini TTS (never an English-only
+    # Deepgram voice), and other languages raise an explicit actionable error.
+    if provider == "deepgram":
+        if norm_lang in _DEEPGRAM_TTS_LANGS:
+            return _build_deepgram_tts(settings, norm_lang)
+        if norm_lang == "hi":
+            log.info(
+                "build_tts: %r is not supported by Deepgram English TTS; routing Hindi to Gemini TTS",
+                language,
+            )
+            return _build_gemini_tts(settings, norm_lang)
+        raise RuntimeError(
+            f"Unsupported language {language!r} for TTS_PROVIDER=deepgram "
+            "(Deepgram supports English 'en'; Hindi 'hi' routes to Gemini TTS)."
         )
 
     # ElevenLabs Flash v2.5 (~75ms, 32 languages incl. vi) is the low-latency
@@ -469,10 +591,8 @@ def build_tts(settings, language="en"):
     # No ElevenLabs key but the language is outside Cartesia's set (e.g. vi): fall
     # back to Gemini native TTS so it is spoken correctly, just slower.
     if needs_non_cartesia and provider != "elevenlabs" and settings.gemini_api_key:
-        from livekit.plugins.google.beta import GeminiTTS
-
         log.info("build_tts: %r unsupported by Cartesia; using Gemini TTS fallback", language)
-        return GeminiTTS(model=settings.gemini_tts_model, api_key=settings.gemini_api_key)
+        return _build_gemini_tts(settings)
 
     if provider == "cartesia" and settings.cartesia_api_key:
         from livekit.plugins import cartesia
@@ -494,6 +614,60 @@ _EOU_MODEL_LANGS = frozenset(
 )
 
 
+def register_turn_detector() -> bool:
+    """Register the multilingual EOU inference runner once on the main thread.
+
+    ``livekit.plugins.turn_detector.multilingual`` registers
+    ``_EUORunnerMultilingual`` inside ``_InferenceRunner.registered_runners``
+    on import. Importing it lazily inside ``entrypoint()`` ran too late — after
+    ``AgentServer`` skipped creating ``InferenceProcExecutor`` — causing every
+    turn to fail with ``no inference executor``. Calling this idempotent helper at
+    worker load and before ``WorkerOptions`` startup ensures the runner is
+    registered without duplicate initialization.
+    """
+    try:
+        from livekit.agents.inference_runner import _InferenceRunner
+        from livekit.plugins.turn_detector import multilingual as td_multi
+    except Exception as exc:  # noqa: BLE001 - optional model; endpointing fallback remains available
+        log.warning("turn_detector: unavailable (%s); using silence endpointing", exc)
+        return False
+
+    method = td_multi._EUORunnerMultilingual.INFERENCE_METHOD
+    if method in _InferenceRunner.registered_runners:
+        return True
+    if td_multi._remote_inference_url() is not None:
+        return True
+    if threading.current_thread() is not threading.main_thread():
+        log.warning("turn_detector: cannot register inference runner off the main thread")
+        return False
+    _InferenceRunner.register_runner(td_multi._EUORunnerMultilingual)
+    return True
+
+
+def _has_turn_detector_executor() -> bool:
+    """Return True when semantic EOU inference has an available executor."""
+    try:
+        from livekit.agents.inference_runner import _InferenceRunner
+        from livekit.agents.job import get_job_context
+        from livekit.plugins.turn_detector import multilingual as td_multi
+    except Exception:  # noqa: BLE001
+        return False
+
+    job_ctx = get_job_context(required=False)
+    if job_ctx is None:
+        return False
+    if td_multi._remote_inference_url() is not None:
+        return True
+    method = td_multi._EUORunnerMultilingual.INFERENCE_METHOD
+    if method not in _InferenceRunner.registered_runners:
+        return False
+    return getattr(job_ctx, "inference_executor", None) is not None
+
+
+# Register on module load (main thread) so AgentServer initializes InferenceProcExecutor.
+register_turn_detector()
+
+
 def build_turn_handling(language: str = "en") -> dict:
     """Turn-handling config shared by the interview and coach sessions.
 
@@ -512,15 +686,20 @@ def build_turn_handling(language: str = "en") -> dict:
     """
     handling: dict = {"interruption": {"min_words": 3}}
     if language in _EOU_MODEL_LANGS:
-        try:
-            from livekit.plugins.turn_detector.multilingual import (
-                MultilingualModel,
-            )
+        if register_turn_detector() and _has_turn_detector_executor():
+            try:
+                from livekit.plugins.turn_detector.multilingual import (
+                    MultilingualModel,
+                )
 
-            handling["turn_detection"] = MultilingualModel()
-            return handling
-        except Exception:  # noqa: BLE001 - optional model; fall through to endpointing
-            log.warning("build_turn_handling: turn-detector unavailable; using endpointing")
+                handling["turn_detection"] = MultilingualModel()
+                return handling
+            except Exception:  # noqa: BLE001 - optional model; fall through to endpointing
+                log.warning("build_turn_handling: turn-detector unavailable; using endpointing")
+        else:
+            log.warning(
+                "build_turn_handling: turn-detector inference executor unavailable; using endpointing"
+            )
     handling["endpointing"] = {"min_delay": 1.2, "max_delay": 4.0}
     return handling
 
@@ -595,9 +774,10 @@ def prewarm(proc: JobProcess) -> None:
     Loading Silero inside the entrypoint adds model-load latency to every job
     and blocks the event loop; ``prewarm_fnc`` runs before jobs are assigned.
     """
-    from livekit.plugins import silero
+    if "vad" not in proc.userdata:
+        from livekit.plugins import silero
 
-    proc.userdata["vad"] = silero.VAD.load()
+        proc.userdata["vad"] = silero.VAD.load()
 
 
 # --- session id --------------------------------------------------------------
@@ -722,6 +902,7 @@ async def entrypoint(ctx: JobContext) -> None:
     # Route STT/TTS by the interview's primary language so a non-English session
     # (e.g. Vietnamese) is both understood and spoken — not just prompted for.
     lang_mode = interview_ctx.plan.language_mode
+    _require_live_providers(settings, language=lang_mode.primary)
 
     # Trace the live session: turn events (wire_transcript_capture, below) land
     # here so `deepinterview traces show` / GET /api/traces/{id} replay the
@@ -760,6 +941,36 @@ async def entrypoint(ctx: JobContext) -> None:
     # whatever the LLM chose to pass to save_answer.
     wire_transcript_capture(session, userdata)
     wire_audio_path_logging(ctx, session)
+
+    _last_llm_error_say = 0.0
+
+    @session.on("error")
+    def _on_session_error(ev) -> None:
+        nonlocal _last_llm_error_say
+        import time
+
+        err_obj = getattr(ev, "error", None)
+        src_obj = getattr(ev, "source", None)
+        err_name = type(err_obj).__name__ if err_obj is not None else ""
+        src_name = type(src_obj).__name__ if src_obj is not None else ""
+        if "LLM" not in src_name and "LLM" not in err_name and "APIConnectionError" not in repr(err_obj):
+            return
+        log.warning("worker: live LLM error for %s (%s): %s", session_id, src_name, err_obj)
+        now = time.monotonic()
+        if now - _last_llm_error_say < 8.0:
+            return
+        _last_llm_error_say = now
+        q_cur = state.current_question(userdata)
+        in_coding = q_cur is not None and q_cur.section == "coding"
+        msg = (
+            "I'm here! I'm getting your coding question ready right now — please give me a quick moment."
+            if in_coding
+            else "I'm here, and the interview isn't over — I just hit a brief pause on my end. Please go ahead or give me a moment."
+        )
+        try:
+            session.say(msg, add_to_chat_ctx=False)
+        except Exception:
+            log.exception("worker: failed to speak LLM error recovery for %s", session_id)
 
     director = Director(
         userdata, enable_adaptive=settings.enable_adaptive_difficulty
@@ -810,7 +1021,15 @@ async def entrypoint(ctx: JobContext) -> None:
                     json=payload,
                     headers=_internal_headers(settings),
                 )
-            return resp.status_code == 200
+            if resp.status_code != 200:
+                log.error(
+                    "worker: live-result POST for %s returned %s: %s",
+                    session_id,
+                    resp.status_code,
+                    (resp.text or "")[:300],
+                )
+                return False
+            return True
         except Exception:
             log.exception("worker: live-result POST failed for %s", session_id)
             return False
@@ -971,6 +1190,7 @@ def main() -> None:
     # them in Settings (.env), so pass them through explicitly to WorkerOptions.
     settings = get_settings()
     init_observability(settings)
+    register_turn_detector()
     cli.run_app(
         WorkerOptions(
             entrypoint_fnc=entrypoint,

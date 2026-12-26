@@ -21,6 +21,11 @@ live integration run).
 from __future__ import annotations
 
 import os
+import sys
+
+_TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
+if _TESTS_DIR not in sys.path:
+    sys.path.insert(0, _TESTS_DIR)
 
 if os.environ.get("DEEPINTERVIEW_TEST_USE_ENV") != "1":
     for _var in (

@@ -17,8 +17,15 @@ handoff that returns only an Agent generates no reply on its own.
 
 from __future__ import annotations
 
+import asyncio
+
+from ..core.logging import get_logger
 from . import state
 from .interviewer import Interviewer, _localized
+
+log = get_logger(__name__)
+
+_ROUND_OPENER_TIMEOUT_SEC = 20.0
 
 _CODING_INSTRUCTIONS = (
     "You are now running the CODING round. Pose one focused, hands-on problem "
@@ -55,10 +62,15 @@ class _RoundPersona(Interviewer):
         ud = self.session.userdata
         primary = ud.ctx.plan.language_mode.primary
         q = state.current_question(ud)
+        if self._round_label == "coding" and q is not None and q.section != "coding":
+            remaining = ud.ctx.plan.questions[ud.ctx.cursor :]
+            if any(item.section == "coding" for item in remaining):
+                while q is not None and q.section != "coding":
+                    q = state.next_section(ud)
         question_line = (
             _localized(q.text, primary) if q is not None else "(no further questions)"
         )
-        self.session.generate_reply(
+        handle = self.session.generate_reply(
             instructions=(
                 f"Transition smoothly into the {self._round_label} round, speaking "
                 f"in {primary}. In one short sentence say you're moving to this "
@@ -66,6 +78,31 @@ class _RoundPersona(Interviewer):
                 "re-introduce yourself or call any tools yet."
             )
         )
+        try:
+            await asyncio.wait_for(
+                handle.wait_for_playout(),
+                timeout=_ROUND_OPENER_TIMEOUT_SEC,
+            )
+            if handle.exception() is not None and not handle.interrupted:
+                raise handle.exception()
+        except Exception as exc:  # noqa: BLE001 - never leave round transition silent
+            if getattr(handle, "interrupted", False):
+                return
+            log.warning(
+                "handoffs: %s round opener failed/timed out (%s); delivering question directly",
+                self._round_label,
+                exc,
+            )
+            try:
+                if not handle.done():
+                    handle.interrupt()
+            except Exception:  # noqa: BLE001, S110
+                pass
+            if q is not None:
+                self.session.say(
+                    f"Let's move into the {self._round_label} round. {question_line}",
+                    add_to_chat_ctx=True,
+                )
 
 
 class CodingRoundAgent(_RoundPersona):

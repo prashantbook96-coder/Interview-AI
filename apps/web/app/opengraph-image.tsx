@@ -1,6 +1,6 @@
 import { ImageResponse } from "next/og";
 
-export const alt = "DeepInterview — Practice the interview out loud";
+export const alt = "Interview AI — Practice the interview out loud";
 export const size = { width: 1200, height: 630 };
 export const contentType = "image/png";
 
@@ -29,7 +29,7 @@ export default function OpengraphImage() {
           marginBottom: 28,
         }}
       >
-        OPEN-SOURCE AI INTERVIEWER
+        VOICE-FIRST AI INTERVIEW PLATFORM
       </div>
       <div
         style={{
@@ -40,7 +40,7 @@ export default function OpengraphImage() {
           letterSpacing: "-0.02em",
         }}
       >
-        DeepInterview
+        Interview AI
       </div>
       <div
         style={{

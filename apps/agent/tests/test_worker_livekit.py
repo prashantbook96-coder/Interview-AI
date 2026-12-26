@@ -60,13 +60,14 @@ from deepinterview_agent.shared_models import (
     LanguageMode,
     PrepRequest,
 )
+from prep_doubles import with_test_prep_deps
 
 # --- helpers (same construction as tests/test_live.py) -----------------------
 
 
 def _build_context() -> InterviewContext:
     """Run the offline prep pipeline and load the resulting InterviewContext."""
-    deps = build_deps()
+    deps = with_test_prep_deps(build_deps())
     req = PrepRequest(
         cv_url="https://example.com/cv.pdf",
         jd_text="Senior Backend Engineer building distributed payment systems in Python.",
@@ -640,9 +641,13 @@ def _local_settings(**overrides):
         "local_api_key": "local",
         "local_provider_timeout_sec": 30.0,
         "gemini_api_key": None,
+        "openai_api_key": None,
+        "deepgram_api_key": None,
+        "soniox_api_key": None,
         "elevenlabs_api_key": None,
         "elevenlabs_model": "eleven_flash_v2_5",
         "cartesia_api_key": None,
+        "deepgram_tts_model": "aura-2-andromeda-en",
         "gemini_tts_model": "gemini-2.5-flash-preview-tts",
     }
     base.update(overrides)
@@ -939,3 +944,501 @@ def test_load_context_with_retry_gives_up(monkeypatch: pytest.MonkeyPatch) -> No
         worker._load_context_with_retry("sess_x", SimpleNamespace(), timeout_sec=0.1)
     )
     assert got is None
+
+
+# --- direct Gemini TTS selection & credential validation ---------------------
+
+
+def test_build_tts_gemini_selects_gemini_directly_for_english_and_hindi() -> None:
+    """TTS_PROVIDER=gemini must construct GeminiTTS directly for en and hi."""
+    pytest.importorskip("livekit.plugins.google.beta")
+    from livekit.plugins.google.beta import GeminiTTS
+
+    for lang in ("en", "hi"):
+        tts = worker.build_tts(
+            _local_settings(
+                tts_provider="gemini",
+                gemini_api_key="x",
+                cartesia_api_key=None,
+                elevenlabs_api_key="y",
+            ),
+            lang,
+        )
+        assert isinstance(tts, GeminiTTS)
+        assert tts.model == "gemini-2.5-flash-preview-tts"
+
+    custom = worker.build_tts(
+        _local_settings(
+            tts_provider=" Gemini ",
+            gemini_api_key="x",
+            gemini_tts_model="gemini-3.1-flash-tts-preview",
+        ),
+        "en",
+    )
+    assert isinstance(custom, GeminiTTS)
+    assert custom.model == "gemini-3.1-flash-tts-preview"
+
+
+def test_build_tts_gemini_raises_when_unavailable_instead_of_cartesia_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When TTS_PROVIDER=gemini cannot be built, fail loudly instead of falling back to Cartesia."""
+    with pytest.raises(RuntimeError, match="GEMINI_API_KEY"):
+        worker.build_tts(
+            _local_settings(tts_provider="gemini", gemini_api_key=None),
+            "en",
+        )
+
+    real_import = __import__
+
+    def _fail_google_beta(name: str, *args: Any, **kwargs: Any) -> Any:
+        if name == "livekit.plugins.google.beta":
+            raise ImportError("simulated missing plugin")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.__import__", _fail_google_beta)
+    with pytest.raises(RuntimeError, match="livekit-plugins-google"):
+        worker.build_tts(
+            _local_settings(tts_provider="gemini", gemini_api_key="x"),
+            "hi",
+        )
+
+
+def test_require_live_providers_gemini_tts_validation() -> None:
+    """TTS_PROVIDER=gemini validates GEMINI_API_KEY and never requires CARTESIA_API_KEY."""
+    worker._require_live_providers(
+        _local_settings(
+            llm_provider="gemini",
+            stt_provider="deepgram",
+            tts_provider="gemini",
+            gemini_api_key="g",
+            deepgram_api_key="d",
+            cartesia_api_key=None,
+        )
+    )
+
+    with pytest.raises(RuntimeError) as exc_info:
+        worker._require_live_providers(
+            _local_settings(
+                llm_provider="mock",
+                stt_provider="deepgram",
+                tts_provider=" Gemini ",
+                gemini_api_key=None,
+                deepgram_api_key="d",
+                cartesia_api_key=None,
+            )
+        )
+    msg = str(exc_info.value)
+    assert "GEMINI_API_KEY (TTS_PROVIDER=gemini)" in msg
+    assert "CARTESIA_API_KEY" not in msg
+
+    with pytest.raises(RuntimeError, match=r"CARTESIA_API_KEY \(TTS_PROVIDER=cartesia\)"):
+        worker._require_live_providers(
+            _local_settings(
+                llm_provider="mock",
+                stt_provider="mock",
+                tts_provider="cartesia",
+                cartesia_api_key=None,
+            )
+        )
+
+
+# --- Milestone 5.2A: MultilingualModel registration & language-aware TTS ------
+
+
+def test_register_turn_detector_is_registered_and_idempotent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Importing worker registers the multilingual EOU runner once without duplicate init."""
+    turn_detector = pytest.importorskip("livekit.plugins.turn_detector.multilingual")
+    from livekit.agents.inference_runner import _InferenceRunner
+
+    method = turn_detector._EUORunnerMultilingual.INFERENCE_METHOD
+    assert method in _InferenceRunner.registered_runners
+
+    register_calls = 0
+    real_register = _InferenceRunner.register_runner
+
+    def _spy_register(cls_runner: Any) -> None:
+        nonlocal register_calls
+        register_calls += 1
+        real_register(cls_runner)
+
+    monkeypatch.setattr(_InferenceRunner, "register_runner", _spy_register)
+    assert worker.register_turn_detector() is True
+    assert worker.register_turn_detector() is True
+    assert register_calls == 0
+
+    # If the runner were absent before main(), register_turn_detector restores it once.
+    saved = _InferenceRunner.registered_runners.pop(method)
+    try:
+        assert worker.register_turn_detector() is True
+        assert worker.register_turn_detector() is True
+        assert register_calls == 1
+        assert _InferenceRunner.registered_runners[method] is saved
+    finally:
+        _InferenceRunner.registered_runners[method] = saved
+
+
+def test_prewarm_loads_silero_vad_once_without_duplicate_init(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """prewarm preserves Silero VAD behavior and skips reloading on repeat calls."""
+    from livekit.plugins import silero
+
+    loads = 0
+    sentinel_vad = object()
+
+    def _fake_load(*args: Any, **kwargs: Any) -> Any:
+        nonlocal loads
+        loads += 1
+        return sentinel_vad
+
+    monkeypatch.setattr(silero.VAD, "load", _fake_load)
+    proc = SimpleNamespace(userdata={})
+
+    worker.prewarm(proc)  # type: ignore[arg-type]
+    worker.prewarm(proc)  # type: ignore[arg-type]
+
+    assert loads == 1
+    assert proc.userdata["vad"] is sentinel_vad
+
+
+def test_build_turn_handling_uses_multilingual_model_with_executor_and_falls_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """build_turn_handling enables MultilingualModel only when an executor exists."""
+    turn_detector = pytest.importorskip("livekit.plugins.turn_detector.multilingual")
+    from livekit.agents.inference_runner import _InferenceRunner
+    from livekit.agents.job import _JobContextVar
+
+    # Outside a JobContext (no executor): must safely fall back to endpointing.
+    no_ctx = worker.build_turn_handling("en")
+    assert no_ctx == {
+        "interruption": {"min_words": 3},
+        "endpointing": {"min_delay": 1.2, "max_delay": 4.0},
+    }
+
+    # Inside a JobContext with an executor: selects MultilingualModel for English.
+    fake_executor = object()
+    fake_ctx = SimpleNamespace(inference_executor=fake_executor)
+    token = _JobContextVar.set(fake_ctx)  # type: ignore[arg-type]
+    try:
+        en_handling = worker.build_turn_handling("en")
+        assert en_handling["interruption"] == {"min_words": 3}
+        assert isinstance(en_handling["turn_detection"], turn_detector.MultilingualModel)
+        assert en_handling["turn_detection"]._executor is fake_executor
+        assert "endpointing" not in en_handling
+
+        # Hindi stays on the documented silence endpointing window.
+        hi_handling = worker.build_turn_handling("hi")
+        assert hi_handling == {
+            "interruption": {"min_words": 3},
+            "endpointing": {"min_delay": 1.2, "max_delay": 4.0},
+        }
+
+        # Missing runner registration also falls back cleanly instead of failing mid-call.
+        method = turn_detector._EUORunnerMultilingual.INFERENCE_METHOD
+        saved = _InferenceRunner.registered_runners.pop(method)
+        try:
+            monkeypatch.setattr(worker, "register_turn_detector", lambda: False)
+            fallback = worker.build_turn_handling("en")
+            assert fallback == {
+                "interruption": {"min_words": 3},
+                "endpointing": {"min_delay": 1.2, "max_delay": 4.0},
+            }
+        finally:
+            _InferenceRunner.registered_runners[method] = saved
+    finally:
+        _JobContextVar.reset(token)
+
+
+def test_build_tts_deepgram_selects_streaming_tts_for_english() -> None:
+    """TTS_PROVIDER=deepgram builds streaming deepgram.TTS with configured English voice."""
+    deepgram = pytest.importorskip("livekit.plugins.deepgram")
+
+    tts = worker.build_tts(
+        _local_settings(
+            tts_provider="deepgram",
+            deepgram_api_key="dg-key",
+            gemini_api_key=None,
+            cartesia_api_key=None,
+        ),
+        "en",
+    )
+    assert isinstance(tts, deepgram.TTS)
+    assert tts.capabilities.streaming is True
+    assert tts.model == "aura-2-andromeda-en"
+
+    custom = worker.build_tts(
+        _local_settings(
+            tts_provider=" Deepgram ",
+            deepgram_api_key="dg-key",
+            deepgram_tts_model="aura-2-asteria-en",
+        ),
+        "en-US",
+    )
+    assert isinstance(custom, deepgram.TTS)
+    assert custom.capabilities.streaming is True
+    assert custom.model == "aura-2-asteria-en"
+
+
+def test_build_tts_deepgram_routes_hindi_to_gemini_not_english_voice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under TTS_PROVIDER=deepgram, Hindi preserves GeminiTTS and never invokes deepgram.TTS."""
+    deepgram = pytest.importorskip("livekit.plugins.deepgram")
+    google_beta = pytest.importorskip("livekit.plugins.google.beta")
+
+    def _forbid_deepgram(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("Hindi must never be routed to English-only deepgram.TTS")
+
+    monkeypatch.setattr(deepgram, "TTS", _forbid_deepgram)
+
+    tts = worker.build_tts(
+        _local_settings(
+            tts_provider="deepgram",
+            deepgram_api_key="dg-key",
+            gemini_api_key="gem-key",
+        ),
+        "hi",
+    )
+    assert isinstance(tts, google_beta.GeminiTTS)
+    assert tts.model == "gemini-2.5-flash-preview-tts"
+
+
+def test_build_tts_deepgram_errors_on_missing_credentials_plugin_and_language(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No silent fallback on missing Deepgram/Gemini credentials, plugin, or unsupported lang."""
+    # Missing Deepgram credential for English:
+    with pytest.raises(RuntimeError, match="DEEPGRAM_API_KEY"):
+        worker.build_tts(
+            _local_settings(
+                tts_provider="deepgram",
+                deepgram_api_key=None,
+                gemini_api_key="gem-key",
+                cartesia_api_key="cart-key",
+            ),
+            "en",
+        )
+
+    # Missing Gemini credential for Hindi under Deepgram language routing:
+    with pytest.raises(RuntimeError, match="GEMINI_API_KEY"):
+        worker.build_tts(
+            _local_settings(
+                tts_provider="deepgram",
+                deepgram_api_key="dg-key",
+                gemini_api_key=None,
+            ),
+            "hi",
+        )
+
+    # Unsupported language under TTS_PROVIDER=deepgram (neither 'en' nor 'hi'):
+    with pytest.raises(RuntimeError, match="Unsupported language"):
+        worker.build_tts(
+            _local_settings(
+                tts_provider="deepgram",
+                deepgram_api_key="dg-key",
+                gemini_api_key="gem-key",
+            ),
+            "vi",
+        )
+
+    # Unsupported bogus language under TTS_PROVIDER=gemini:
+    with pytest.raises(RuntimeError, match="does not support language"):
+        worker.build_tts(
+            _local_settings(
+                tts_provider="gemini",
+                gemini_api_key="gem-key",
+            ),
+            "xx",
+        )
+
+    # Missing livekit.plugins.deepgram plugin fails loudly without fallback:
+    real_import = __import__
+
+    def _fail_deepgram(name: str, *args: Any, **kwargs: Any) -> Any:
+        if name == "livekit.plugins" or name.startswith("livekit.plugins.deepgram"):
+            raise ImportError("simulated missing deepgram plugin")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.__import__", _fail_deepgram)
+    with pytest.raises(RuntimeError, match="livekit-plugins-deepgram"):
+        worker.build_tts(
+            _local_settings(
+                tts_provider="deepgram",
+                deepgram_api_key="dg-key",
+                gemini_api_key="gem-key",
+                cartesia_api_key="cart-key",
+            ),
+            "en",
+        )
+
+
+def test_require_live_providers_deepgram_validation() -> None:
+    """_require_live_providers validates Deepgram key and Hindi Gemini key cleanly."""
+    worker._require_live_providers(
+        _local_settings(
+            llm_provider="gemini",
+            stt_provider="deepgram",
+            tts_provider="deepgram",
+            gemini_api_key="g",
+            deepgram_api_key="d",
+        ),
+        language="hi",
+    )
+
+    with pytest.raises(RuntimeError, match=r"DEEPGRAM_API_KEY \(TTS_PROVIDER=deepgram\)"):
+        worker._require_live_providers(
+            _local_settings(
+                llm_provider="mock",
+                stt_provider="mock",
+                tts_provider="deepgram",
+                deepgram_api_key=None,
+            )
+        )
+
+    with pytest.raises(RuntimeError, match=r"GEMINI_API_KEY \(Hindi TTS under TTS_PROVIDER=deepgram\)"):
+        worker._require_live_providers(
+            _local_settings(
+                llm_provider="mock",
+                stt_provider="mock",
+                tts_provider="deepgram",
+                deepgram_api_key="d",
+                gemini_api_key=None,
+            ),
+            language="hi",
+        )
+
+
+def test_build_tts_cartesia_and_elevenlabs_preserve_hindi_selection() -> None:
+    """Existing Cartesia and ElevenLabs branches preserve explicit Hindi language tags."""
+    cartesia = pytest.importorskip("livekit.plugins.cartesia")
+    elevenlabs = pytest.importorskip("livekit.plugins.elevenlabs")
+
+    assert worker._TTS_LANG["hi"] == "hi"
+
+    tts_cartesia_hi = worker.build_tts(
+        _local_settings(tts_provider="cartesia", cartesia_api_key="c"),
+        "hi",
+    )
+    assert isinstance(tts_cartesia_hi, cartesia.TTS)
+    assert str(tts_cartesia_hi._opts.language) == "hi"
+
+    tts_eleven_hi = worker.build_tts(
+        _local_settings(tts_provider="elevenlabs", elevenlabs_api_key="e"),
+        "hi",
+    )
+    assert isinstance(tts_eleven_hi, elevenlabs.TTS)
+    assert str(tts_eleven_hi._opts.language) == "hi"
+
+
+def test_build_instructions_enforces_adaptive_evaluation_and_followups() -> None:
+    """Dana's turn instructions must enforce answer evaluation, concise correction, and adaptive follow-ups."""
+    from deepinterview_agent.live.interviewer import build_instructions
+
+    ctx = _build_context()
+    ud = state.InterviewUserdata(ctx=ctx, session_id=ctx.session_id)
+    instructions = build_instructions(ud)
+
+    assert "Dana" in instructions
+    assert "evaluate whether it is strong, partially correct, incorrect, or vague" in instructions
+    assert "clarify the missing concept" in instructions
+    assert "save_answer" in instructions
+    assert "get_next_question" in instructions
+
+
+def test_coding_round_on_enter_falls_back_to_direct_say_on_llm_failure() -> None:
+    """CodingRoundAgent must deliver the planned coding question via session.say if generate_reply fails."""
+    from deepinterview_agent.live.handoffs import CodingRoundAgent
+
+    ctx = _build_context()
+    q_intro = ctx.plan.questions[0]
+    q_coding = q_intro.model_copy(
+        update={
+            "id": "q_code_1",
+            "section": "coding",
+            "text": {"en": "Implement a two-heap running median structure."},
+        }
+    )
+    ctx.plan.questions.append(q_coding)
+    ud = state.InterviewUserdata(ctx=ctx, session_id=ctx.session_id)
+
+    class _FailHandle:
+        interrupted = False
+
+        def done(self) -> bool:
+            return True
+
+        def exception(self) -> Exception:
+            return RuntimeError("429 Too Many Requests")
+
+        def interrupt(self) -> None:
+            pass
+
+        async def wait_for_playout(self) -> None:
+            return None
+
+    class _FakeSession:
+        def __init__(self, userdata) -> None:
+            self.userdata = userdata
+            self.said: list[tuple[str, bool]] = []
+
+        def generate_reply(self, **kwargs):
+            return _FailHandle()
+
+        def say(self, text: str, *, add_to_chat_ctx: bool = True):
+            self.said.append((text, add_to_chat_ctx))
+
+    agent = CodingRoundAgent(ud)
+    fake_session = _FakeSession(ud)
+    agent._activity = type("Act", (), {"session": fake_session})()  # type: ignore[attr-defined]
+
+    asyncio.run(agent.on_enter())
+
+    assert ud.ctx.cursor == 1  # advanced from intro to coding
+    assert len(fake_session.said) == 1
+    assert "Implement a two-heap running median structure." in fake_session.said[0][0]
+    assert fake_session.said[0][1] is True
+
+
+def test_coding_round_on_enter_respects_candidate_interruption() -> None:
+    """If the candidate interrupts during coding-round opener, do not emit duplicate fallback speech."""
+    from deepinterview_agent.live.handoffs import CodingRoundAgent
+
+    ctx = _build_context()
+    ctx.plan.questions[0] = ctx.plan.questions[0].model_copy(
+        update={"section": "coding", "text": {"en": "Solve LRU Cache."}}
+    )
+    ud = state.InterviewUserdata(ctx=ctx, session_id=ctx.session_id)
+
+    class _InterruptedHandle:
+        interrupted = True
+
+        def done(self) -> bool:
+            return True
+
+        def exception(self) -> Exception | None:
+            return RuntimeError("cancelled")
+
+        async def wait_for_playout(self) -> None:
+            raise TimeoutError
+
+    class _FakeSession:
+        def __init__(self, userdata) -> None:
+            self.userdata = userdata
+            self.said: list[str] = []
+
+        def generate_reply(self, **kwargs):
+            return _InterruptedHandle()
+
+        def say(self, text: str, **kwargs):
+            self.said.append(text)
+
+    agent = CodingRoundAgent(ud)
+    fake_session = _FakeSession(ud)
+    agent._activity = type("Act", (), {"session": fake_session})()  # type: ignore[attr-defined]
+
+    asyncio.run(agent.on_enter())
+    assert fake_session.said == []

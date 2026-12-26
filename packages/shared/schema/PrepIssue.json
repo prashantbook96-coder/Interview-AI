@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "kind": {
+      "type": "string",
+      "enum": [
+        "input_warning",
+        "input_missing",
+        "provider_quota",
+        "provider_unavailable",
+        "provider_mock_blocked",
+        "extraction_partial"
+      ]
+    },
+    "stage": {
+      "type": "string"
+    },
+    "message": {
+      "type": "string"
+    },
+    "retryable": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "kind",
+    "stage",
+    "message"
+  ]
+}

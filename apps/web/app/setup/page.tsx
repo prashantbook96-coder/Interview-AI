@@ -2,6 +2,7 @@ import Link from "next/link";
 import { isR2Configured, isSupabaseConfigured } from "@/lib/env";
 import { getUser } from "@/lib/supabase/server";
 import { Eyebrow } from "@/components/ui/eyebrow";
+import { BrandMark } from "@/components/ui/brand-mark";
 import { Button } from "@/components/ui/button";
 import { LanguageToggle } from "@/components/language-toggle";
 import { SetupForm } from "@/components/setup/setup-form";
@@ -27,8 +28,9 @@ export default async function SetupPage() {
   return (
     <main className="mx-auto max-w-[720px] px-6 py-12">
       <header className="flex items-center justify-between">
-        <Link href="/" className="no-underline">
-          <Eyebrow>DeepInterview</Eyebrow>
+        <Link href="/" className="inline-flex items-center gap-2 no-underline">
+          <BrandMark size={20} />
+          <Eyebrow>Interview AI</Eyebrow>
         </Link>
         <div className="flex items-center gap-3">
           <LanguageToggle />

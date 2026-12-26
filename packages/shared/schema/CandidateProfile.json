@@ -12,9 +12,16 @@
       "type": "string"
     },
     "years_experience": {
-      "type": "integer",
-      "minimum": -9007199254740991,
-      "maximum": 9007199254740991
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "seniority": {
       "type": "string",
@@ -24,7 +31,8 @@
         "mid",
         "senior",
         "staff",
-        "principal"
+        "principal",
+        "unknown"
       ]
     },
     "skills": {
@@ -49,6 +57,31 @@
             "items": {
               "type": "string"
             }
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "candidate_provided",
+                  "ai_extracted",
+                  "candidate_confirmed"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "evidence": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -98,6 +131,31 @@
                 "type": "null"
               }
             ]
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "candidate_provided",
+                  "ai_extracted",
+                  "candidate_confirmed"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "evidence": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -116,6 +174,71 @@
       "default": [],
       "type": "array",
       "items": {
+        "type": "string"
+      }
+    },
+    "skill_items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "candidate_provided",
+                  "ai_extracted",
+                  "candidate_confirmed"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "evidence": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "name"
+        ]
+      }
+    },
+    "is_minimal_profile": {
+      "type": "boolean"
+    },
+    "field_provenance": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string"
+      },
+      "additionalProperties": {
+        "type": "string",
+        "enum": [
+          "candidate_provided",
+          "ai_extracted",
+          "candidate_confirmed"
+        ]
+      }
+    },
+    "evidence_refs": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string"
+      },
+      "additionalProperties": {
         "type": "string"
       }
     }

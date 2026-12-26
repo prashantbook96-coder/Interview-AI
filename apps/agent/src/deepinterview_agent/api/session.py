@@ -39,11 +39,11 @@ class LiveResultRequest(BaseModel):
     status: str | None = None
 
 
-_ALLOWED_LIVE_STATUSES = {"no_answers", "error"}
+_ALLOWED_LIVE_STATUSES = {"interview_complete", "no_answers", "error"}
 
 # Once a session reaches one of these it is done; a late/replayed live-result
 # write must not be able to overwrite a scored interview's history.
-_TERMINAL_STATUSES = {"complete", "no_answers", "error", "rejected"}
+_TERMINAL_STATUSES = {"complete", "degraded", "no_answers", "error", "rejected"}
 
 
 @router.get("/api/session/{session_id}", response_model=SessionView)
@@ -75,4 +75,8 @@ async def post_live_result(session_id: str, req: LiveResultRequest) -> dict:
     await deps.repo.save_context(session_id, req.context)
     if req.status in _ALLOWED_LIVE_STATUSES:
         await deps.repo.update_status(session_id, req.status)
+    elif req.status is None and any(
+        (a.transcript or "").strip() for a in req.context.answers
+    ):
+        await deps.repo.update_status(session_id, "interview_complete")
     return {"ok": True}

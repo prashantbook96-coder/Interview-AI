@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 from ..logging import get_logger
 from .base import SearchAdapter, SearchResult
+from .llm import AdapterInfo, describe_mock_instance, is_authorized_test_double
 from .mock import MockSearch
 
 if TYPE_CHECKING:
@@ -56,15 +57,41 @@ class TavilySearch:
         return results
 
 
+def describe_search_adapter(adapter: Any) -> AdapterInfo:
+    """Return structured identity for a search adapter."""
+    if isinstance(adapter, MockSearch):
+        return describe_mock_instance(adapter, default_reason="Direct MockSearch instance.")
+    if isinstance(adapter, TavilySearch):
+        return AdapterInfo(adapter_kind="real", provider="tavily")
+    if is_authorized_test_double(adapter):
+        return AdapterInfo(
+            adapter_kind="test_double",
+            provider=getattr(adapter, "_provider", type(adapter).__name__) or type(adapter).__name__,
+        )
+    return AdapterInfo(adapter_kind="custom", provider=type(adapter).__name__)
+
+
 def get_search(settings: Settings) -> SearchAdapter:
     """Choose a search adapter from settings, falling back to the mock."""
     provider = (settings.search_provider or "mock").lower()
     if provider == "mock":
-        return MockSearch()
+        return MockSearch(
+            _adapter_kind="mock_configured",
+            _provider="mock",
+            _fallback_reason="SEARCH_PROVIDER is set to 'mock'.",
+        )
     if provider == "tavily":
         if settings.tavily_api_key:
             return TavilySearch(settings.tavily_api_key)
         log.warning("search_provider=tavily but tavily_api_key is missing; using MockSearch.")
-        return MockSearch()
+        return MockSearch(
+            _adapter_kind="mock_missing_key",
+            _provider="tavily",
+            _fallback_reason="TAVILY_API_KEY is missing for SEARCH_PROVIDER=tavily.",
+        )
     log.warning("Unknown search_provider=%r; using MockSearch.", provider)
-    return MockSearch()
+    return MockSearch(
+        _adapter_kind="mock_unknown_provider",
+        _provider=provider,
+        _fallback_reason=f"Unknown SEARCH_PROVIDER={provider!r}.",
+    )

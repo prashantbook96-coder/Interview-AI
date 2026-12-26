@@ -1,6 +1,11 @@
 import { z } from "zod";
+import { CandidateProfileInputSchema } from "./candidate";
 import { CitationSchema } from "./company";
-import { LanguageSchema, LanguageModeSchema } from "./primitives";
+import {
+  ExecutionModeSchema,
+  LanguageSchema,
+  LanguageModeSchema,
+} from "./primitives";
 import { ScoreCardSchema } from "./score";
 
 export const PrepRequestSchema = z.object({
@@ -12,6 +17,9 @@ export const PrepRequestSchema = z.object({
   // still validates; when present the agent stamps it on the `sessions` row so
   // the report's RLS read (`auth.uid() = user_id`) can see the row.
   user_id: z.string().optional(),
+  execution_mode: ExecutionModeSchema.optional(),
+  demo_preset_id: z.string().nullable().optional(),
+  candidate_profile: CandidateProfileInputSchema.nullable().optional(),
 });
 export type PrepRequest = z.infer<typeof PrepRequestSchema>;
 

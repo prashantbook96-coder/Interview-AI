@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from .adapters.base import EmbeddingsAdapter, LLMAdapter, SearchAdapter
 from .adapters.embeddings import get_embeddings
 from .adapters.knowledge import KnowledgeClient, get_knowledge
-from .adapters.llm import get_llm
+from .adapters.llm import get_llm, get_score_llm
 from .adapters.search import get_search
 from .config import Settings, get_settings
 from .persistence.repository import SessionRepository, get_repository
@@ -26,17 +26,26 @@ class Deps:
     embeddings: EmbeddingsAdapter
     knowledge: KnowledgeClient
     repo: SessionRepository
+    score_llm: LLMAdapter | None = None
 
 
 def _assemble(settings: Settings) -> Deps:
     raw_llm = get_llm(settings)
+    raw_score_llm = get_score_llm(settings)
     provider = (settings.llm_provider or "mock").lower()
+    traced_llm = TracedLLM(raw_llm, provider=provider)
+    traced_score_llm = (
+        traced_llm
+        if raw_score_llm is raw_llm
+        else TracedLLM(raw_score_llm, provider=provider)
+    )
     return Deps(
         settings=settings,
         # Every LLM call (prep/post/scoring, mock included) is timed + counted
         # into the active trace. The wrapper delegates the Protocol, so this
         # is transparent to pipelines; tracing no-ops when disabled.
-        llm=TracedLLM(raw_llm, provider=provider),
+        llm=traced_llm,
+        score_llm=traced_score_llm,
         search=get_search(settings),
         embeddings=get_embeddings(settings),
         knowledge=get_knowledge(settings),

@@ -71,6 +71,17 @@
           "url"
         ]
       }
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "pending",
+        "ok",
+        "skipped",
+        "unavailable",
+        "failed",
+        "legacy_unknown"
+      ]
     }
   },
   "required": [

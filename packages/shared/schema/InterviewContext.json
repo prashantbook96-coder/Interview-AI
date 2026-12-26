@@ -18,9 +18,16 @@
           "type": "string"
         },
         "years_experience": {
-          "type": "integer",
-          "minimum": -9007199254740991,
-          "maximum": 9007199254740991
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "seniority": {
           "type": "string",
@@ -30,7 +37,8 @@
             "mid",
             "senior",
             "staff",
-            "principal"
+            "principal",
+            "unknown"
           ]
         },
         "skills": {
@@ -55,6 +63,31 @@
                 "items": {
                   "type": "string"
                 }
+              },
+              "source": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "enum": [
+                      "candidate_provided",
+                      "ai_extracted",
+                      "candidate_confirmed"
+                    ]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "evidence": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               }
             },
             "required": [
@@ -104,6 +137,31 @@
                     "type": "null"
                   }
                 ]
+              },
+              "source": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "enum": [
+                      "candidate_provided",
+                      "ai_extracted",
+                      "candidate_confirmed"
+                    ]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "evidence": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               }
             },
             "required": [
@@ -122,6 +180,71 @@
           "default": [],
           "type": "array",
           "items": {
+            "type": "string"
+          }
+        },
+        "skill_items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "source": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "enum": [
+                      "candidate_provided",
+                      "ai_extracted",
+                      "candidate_confirmed"
+                    ]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "evidence": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "name"
+            ]
+          }
+        },
+        "is_minimal_profile": {
+          "type": "boolean"
+        },
+        "field_provenance": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "enum": [
+              "candidate_provided",
+              "ai_extracted",
+              "candidate_confirmed"
+            ]
+          }
+        },
+        "evidence_refs": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
             "type": "string"
           }
         }
@@ -196,6 +319,52 @@
         },
         "raw_text": {
           "type": "string"
+        },
+        "qualifications": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "section": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "quote": {
+                "type": "string"
+              },
+              "confidence": {
+                "type": "string",
+                "enum": [
+                  "explicit",
+                  "uncertain"
+                ]
+              }
+            },
+            "required": [
+              "quote"
+            ]
+          }
+        },
+        "extraction_status": {
+          "type": "string",
+          "enum": [
+            "complete",
+            "partial",
+            "failed",
+            "legacy_unknown"
+          ]
         }
       },
       "required": [
@@ -281,6 +450,17 @@
               "url"
             ]
           }
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "pending",
+            "ok",
+            "skipped",
+            "unavailable",
+            "failed",
+            "legacy_unknown"
+          ]
         }
       },
       "required": [
@@ -643,6 +823,15 @@
             "coverage_pct": {
               "default": 1,
               "type": "number"
+            },
+            "degraded": {
+              "type": "boolean"
+            },
+            "scoring_warnings": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
             }
           },
           "required": [
@@ -661,6 +850,71 @@
           "type": "null"
         }
       ]
+    },
+    "execution_mode": {
+      "type": "string",
+      "enum": [
+        "real",
+        "demo",
+        "legacy_unknown"
+      ]
+    },
+    "prep_status": {
+      "type": "string",
+      "enum": [
+        "pending",
+        "complete",
+        "partial",
+        "failed",
+        "rejected",
+        "demo",
+        "legacy_unknown"
+      ]
+    },
+    "personalization_status": {
+      "type": "string",
+      "enum": [
+        "complete",
+        "partial",
+        "none",
+        "legacy_unknown"
+      ]
+    },
+    "prep_issues": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "input_warning",
+              "input_missing",
+              "provider_quota",
+              "provider_unavailable",
+              "provider_mock_blocked",
+              "extraction_partial"
+            ]
+          },
+          "stage": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "retryable": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "kind",
+          "stage",
+          "message"
+        ]
+      }
+    },
+    "minimal_profile": {
+      "type": "boolean"
     }
   },
   "required": [

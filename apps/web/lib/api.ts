@@ -17,15 +17,23 @@ async function postJson<T>(
   parse: (data: unknown) => T,
 ): Promise<T> {
   const secret = serverEnv.internalApiSecret;
-  const res = await fetch(`${serverEnv.agentApiUrl}${path}`, {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      ...(secret ? { "x-internal-secret": secret } : {}),
-    },
-    body: JSON.stringify(body),
-    cache: "no-store",
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${serverEnv.agentApiUrl}${path}`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        ...(secret ? { "x-internal-secret": secret } : {}),
+      },
+      body: JSON.stringify(body),
+      cache: "no-store",
+    });
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    throw new Error(
+      `Agent service unreachable at ${serverEnv.agentApiUrl}${path} — ensure the FastAPI backend is running (${detail})`,
+    );
+  }
 
   if (!res.ok) {
     const text = await res.text().catch(() => "");

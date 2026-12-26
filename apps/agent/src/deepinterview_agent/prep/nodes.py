@@ -17,15 +17,23 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from ..core.adapters.llm import QuotaExhaustedError, TruncatedLLMResponseError, describe_llm_adapter
 from ..core.adapters.mock import build_mock
+from ..core.adapters.search import describe_search_adapter
 from ..core.logging import get_logger
 from ..core.tracing import traced
 from ..shared_models import (
     CandidateProfile,
+    CandidateSkill,
     Citation,
     CompanyIntel,
+    CompanyResearchStatus,
     GapAnalysis,
     JobSpec,
+    PrepIssue,
+    PrepIssueKind,
+    PrepRequest,
+    ProvenanceSource,
     QuestionPlan,
 )
 from .cv_extract import extract_cv_text
@@ -98,43 +106,254 @@ async def fetch_cv(state: PrepState, deps: Deps) -> PrepState:
     return {"cv_text": cv_text}
 
 
+def _classify_llm_error(exc: Exception) -> tuple[PrepIssueKind, bool]:
+    if isinstance(exc, QuotaExhaustedError):
+        return "provider_quota", False
+    if isinstance(exc, TruncatedLLMResponseError):
+        return "extraction_partial", True
+    return "provider_unavailable", True
+
+
+def _merge_candidate_provenance(
+    candidate: CandidateProfile,
+    req: PrepRequest,
+    *,
+    ai_ok: bool,
+    is_minimal: bool,
+) -> CandidateProfile:
+    """Stamp field/item provenance and enforce candidate_confirmed > candidate_provided > ai_extracted."""
+    provenance: dict[str, ProvenanceSource] = dict(candidate.field_provenance)
+    skill_items = list(candidate.skill_items)
+    projects = list(candidate.projects)
+    education = list(candidate.education)
+
+    if ai_ok:
+        for fname in (
+            "name",
+            "headline",
+            "summary_120w",
+            "years_experience",
+            "seniority",
+            "skills",
+            "projects",
+            "achievements",
+            "education",
+            "spoken_languages",
+            "links",
+        ):
+            provenance.setdefault(fname, "ai_extracted")
+        if not skill_items and candidate.skills:
+            skill_items = [
+                CandidateSkill(name=s, source="ai_extracted")
+                for s in candidate.skills
+            ]
+        projects = [
+            p if p.source is not None else p.model_copy(update={"source": "ai_extracted"})
+            for p in projects
+        ]
+        education = [
+            ed if ed.source is not None else ed.model_copy(update={"source": "ai_extracted"})
+            for ed in education
+        ]
+
+    updates: dict = {
+        "skill_items": skill_items,
+        "projects": projects,
+        "education": education,
+        "field_provenance": provenance,
+        "is_minimal_profile": is_minimal or candidate.is_minimal_profile,
+    }
+
+    profile_in = getattr(req, "candidate_profile", None)
+    if profile_in is not None:
+        confirmed = set(profile_in.confirmed_fields or [])
+
+        def _src(field_key: str) -> ProvenanceSource:
+            return "candidate_confirmed" if field_key in confirmed else "candidate_provided"
+
+        if profile_in.name is not None:
+            updates["name"] = profile_in.name
+            provenance["name"] = _src("name")
+        if profile_in.headline is not None:
+            updates["headline"] = profile_in.headline
+            provenance["headline"] = _src("headline")
+        if profile_in.summary is not None:
+            updates["summary_120w"] = profile_in.summary
+            provenance["summary_120w"] = _src("summary_120w")
+        if profile_in.years_experience is not None:
+            updates["years_experience"] = profile_in.years_experience
+            provenance["years_experience"] = _src("years_experience")
+        if profile_in.seniority is not None:
+            updates["seniority"] = profile_in.seniority
+            provenance["seniority"] = _src("seniority")
+        if profile_in.skills or "skills" in confirmed:
+            updates["skills"] = list(profile_in.skills)
+            src = _src("skills")
+            provenance["skills"] = src
+            updates["skill_items"] = [
+                CandidateSkill(name=s, source=src) for s in profile_in.skills
+            ]
+        if profile_in.projects or "projects" in confirmed:
+            src = _src("projects")
+            provenance["projects"] = src
+            updates["projects"] = [
+                p.model_copy(update={"source": p.source or src})
+                for p in profile_in.projects
+            ]
+        if profile_in.achievements or "achievements" in confirmed:
+            updates["achievements"] = list(profile_in.achievements)
+            provenance["achievements"] = _src("achievements")
+        if profile_in.education or "education" in confirmed:
+            src = _src("education")
+            provenance["education"] = src
+            updates["education"] = [
+                ed.model_copy(update={"source": ed.source or src})
+                for ed in profile_in.education
+            ]
+        if profile_in.spoken_languages or "spoken_languages" in confirmed:
+            updates["spoken_languages"] = list(profile_in.spoken_languages)
+            provenance["spoken_languages"] = _src("spoken_languages")
+        if profile_in.links or "links" in confirmed:
+            updates["links"] = list(profile_in.links)
+            provenance["links"] = _src("links")
+
+    return candidate.model_copy(update=updates)
+
+
 @traced("prep.cv_analysis")
 async def cv_analysis(state: PrepState, deps: Deps) -> PrepState:
     """Extract a ``CandidateProfile`` from the fetched CV text."""
+    req = state["req"]
+    is_minimal = bool(state.get("minimal_profile", False))
+    llm_info = describe_llm_adapter(deps.llm)
+    failures: list[str] = []
+    issues: list[PrepIssue] = []
+
+    if state.get("cv_ok") is False or not (state.get("cv_text") or "").strip():
+        # No valid CV supplied: construct neutral baseline from candidate_profile
+        # only, never asking the LLM to invent experience or seniority from empty text.
+        baseline = CandidateProfile(
+            name="",
+            headline="",
+            summary_120w="",
+            years_experience=None,
+            seniority="unknown",
+            skills=[],
+            projects=[],
+            achievements=[],
+            education=[],
+            spoken_languages=[],
+            is_minimal_profile=is_minimal,
+        )
+        candidate = _merge_candidate_provenance(
+            baseline,
+            req,
+            ai_ok=False,
+            is_minimal=is_minimal,
+        )
+        await _mark(state, deps, "cv_analysis")
+        return {"candidate": candidate, "node_failures": failures, "prep_issues": issues}
+
     system, user = cv_analysis_prompts(state["cv_text"])
     try:
         candidate = await deps.llm.complete_json(
             system=system, user=user, schema=CandidateProfile
         )
+        candidate = _merge_candidate_provenance(
+            candidate,
+            req,
+            ai_ok=not llm_info.is_mock,
+            is_minimal=is_minimal,
+        )
     except Exception as exc:  # noqa: BLE001 - resilient: degrade, don't crash prep
         log.warning("cv_analysis failed, using minimal profile (%s)", exc)
-        candidate = build_mock(CandidateProfile)
+        failures.append("cv_analysis")
+        kind, retryable = _classify_llm_error(exc)
+        issues.append(
+            PrepIssue(
+                kind=kind,
+                stage="cv_analysis",
+                message=f"CV analysis failed ({type(exc).__name__}); candidate facts were not AI-extracted.",
+                retryable=retryable,
+            )
+        )
+        baseline = CandidateProfile(
+            name="",
+            headline="",
+            summary_120w="",
+            years_experience=None,
+            seniority="unknown",
+            skills=[],
+            projects=[],
+            achievements=[],
+            education=[],
+            spoken_languages=[],
+            is_minimal_profile=True,
+        )
+        candidate = _merge_candidate_provenance(
+            baseline,
+            req,
+            ai_ok=False,
+            is_minimal=True,
+        )
         await _warn(state, deps, ["Could not analyze the CV; used a minimal profile."])
     await _mark(state, deps, "cv_analysis")
-    return {"candidate": candidate}
+    return {"candidate": candidate, "node_failures": failures, "prep_issues": issues}
 
 
 @traced("prep.jd_analysis")
 async def jd_analysis(state: PrepState, deps: Deps) -> PrepState:
     """Extract a ``JobSpec`` from the job description text."""
     req = state["req"]
+    llm_info = describe_llm_adapter(deps.llm)
     system, user = jd_analysis_prompts(req.jd_text, req.company)
+    failures: list[str] = []
+    issues: list[PrepIssue] = []
     try:
         job = await deps.llm.complete_json(system=system, user=user, schema=JobSpec)
+        job = job.model_copy(
+            update={
+                "raw_text": req.jd_text,
+                "extraction_status": "failed" if llm_info.is_mock else "complete",
+            }
+        )
     except Exception as exc:  # noqa: BLE001 - resilient: degrade, don't crash prep
         log.warning("jd_analysis failed, using minimal job spec (%s)", exc)
-        job = build_mock(JobSpec)
+        failures.append("jd_analysis")
+        kind, retryable = _classify_llm_error(exc)
+        issues.append(
+            PrepIssue(
+                kind=kind,
+                stage="jd_analysis",
+                message=f"Job description analysis failed ({type(exc).__name__}); original JD preserved.",
+                retryable=retryable,
+            )
+        )
+        job = JobSpec(
+            title="",
+            company_name=req.company,
+            location=None,
+            seniority="mid",
+            must_have=[],
+            nice_to_have=[],
+            responsibilities=[],
+            tech_stack=[],
+            raw_text=req.jd_text,
+            extraction_status="failed",
+        )
         await _warn(
             state, deps, ["Could not analyze the job description; used a minimal spec."]
         )
     await _mark(state, deps, "jd_analysis")
-    return {"job": job}
+    return {"job": job, "node_failures": failures, "prep_issues": issues}
 
 
-def _empty_company_intel(name: str) -> CompanyIntel:
-    """A valid, empty ``CompanyIntel`` for a junk/unknown company (no fabrication)."""
+def _empty_company_intel(
+    name: str, *, status: CompanyResearchStatus = "skipped"
+) -> CompanyIntel:
+    """A valid, empty ``CompanyIntel`` (never fabricates company knowledge)."""
     return CompanyIntel(
-        name=name or "Unknown",
+        name=name,
         summary="",
         industry=None,
         tech_stack=[],
@@ -142,6 +361,7 @@ def _empty_company_intel(name: str) -> CompanyIntel:
         interview_process=[],
         recent_news=[],
         citations=[],
+        status=status,
     )
 
 
@@ -149,19 +369,26 @@ def _empty_company_intel(name: str) -> CompanyIntel:
 async def company_research(state: PrepState, deps: Deps) -> PrepState:
     """Search the web for company interview intel and synthesize ``CompanyIntel``.
 
-    If the company name was flagged junk (``company_ok`` is False) this skips all
-    search + LLM work and returns an empty-but-valid intel, so we never fabricate
-    company knowledge from a meaningless name or waste calls on it.
+    If the company name is empty or was flagged junk (``company_ok`` is False) this
+    skips search + LLM calls and sets an explicit status (``skipped`` vs
+    ``unavailable``) so we never fabricate company knowledge or emit misleading warnings.
     """
     req = state["req"]
     company = req.company
+    preset_status = state.get("company_status")
 
     if not state.get("company_ok", True):
-        log.info("company_research: skipping for junk company %r", company)
+        status: CompanyResearchStatus = preset_status or (
+            "skipped" if not (company or "").strip() else "unavailable"
+        )
+        log.info("company_research: skipping company=%r status=%s", company, status)
         await _mark(state, deps, "company_research")
-        return {"company": _empty_company_intel(company)}
+        return {"company": _empty_company_intel(company, status=status)}
 
     primary = req.language_mode.primary
+    search_info = describe_search_adapter(deps.search)
+    llm_info = describe_llm_adapter(deps.llm)
+    issues: list[PrepIssue] = []
 
     queries: list[tuple[str, str]] = [(f"{company} interview process", "en")]
     if primary != "en":
@@ -169,47 +396,92 @@ async def company_research(state: PrepState, deps: Deps) -> PrepState:
         queries.append((localized, primary))
 
     results = []
+    search_errors = 0
     for query, lang in queries:
         try:
             results.extend(await deps.search.search(query, lang=lang, max_results=4))
         except Exception as exc:  # noqa: BLE001 - search is best-effort
+            search_errors += 1
             log.warning("company_research: search failed for %r (%s)", query, exc)
 
     snippets = "\n".join(f"- {r.title}: {r.snippet}" for r in results) or "(no results)"
     system, user = company_research_prompts(company, snippets)
+    status = "ok"
     try:
         intel = await deps.llm.complete_json(
             system=system, user=user, schema=CompanyIntel
         )
     except Exception as exc:  # noqa: BLE001 - resilient: degrade, don't crash prep
         log.warning("company_research failed, using minimal intel (%s)", exc)
-        intel = _empty_company_intel(company)
+        status = "failed"
+        kind, retryable = _classify_llm_error(exc)
+        issues.append(
+            PrepIssue(
+                kind=kind,
+                stage="company_research",
+                message=f"Company research synthesis failed ({type(exc).__name__}).",
+                retryable=retryable,
+            )
+        )
+        intel = _empty_company_intel(company, status="failed")
         await _warn(
             state, deps, ["Could not research the company; proceeding without intel."]
         )
 
+    if status == "ok":
+        if state.get("execution_mode", req.execution_mode) == "real" and (
+            not search_info.is_real_or_test_double or not llm_info.is_real_or_test_double
+        ):
+            status = "unavailable"
+            issues.append(
+                PrepIssue(
+                    kind=(
+                        "provider_mock_blocked"
+                        if search_info.is_mock or llm_info.is_mock
+                        else "provider_unavailable"
+                    ),
+                    stage="company_research",
+                    message="Company research ran with a non-live adapter in Real Mode; live company intel is unavailable.",
+                    retryable=False,
+                )
+            )
+        elif search_errors == len(queries) or not results:
+            status = "unavailable"
+
     citations = [
         Citation(title=r.title, url=r.url, snippet=r.snippet) for r in results
     ]
-    intel = intel.model_copy(update={"citations": citations})
+    intel = intel.model_copy(update={"citations": citations, "status": status})
     await _mark(state, deps, "company_research")
-    return {"company": intel}
+    return {"company": intel, "prep_issues": issues}
 
 
 @traced("prep.gap_matching")
 async def gap_matching(state: PrepState, deps: Deps) -> PrepState:
     """Compare candidate vs job into a ``GapAnalysis`` (join of cv + jd)."""
     system, user = gap_matching_prompts(state["candidate"], state["job"])
+    failures: list[str] = []
+    issues: list[PrepIssue] = []
     try:
         gap = await deps.llm.complete_json(
             system=system, user=user, schema=GapAnalysis
         )
     except Exception as exc:  # noqa: BLE001 - resilient: degrade, don't crash prep
         log.warning("gap_matching failed, using minimal analysis (%s)", exc)
+        failures.append("gap_matching")
+        kind, retryable = _classify_llm_error(exc)
+        issues.append(
+            PrepIssue(
+                kind=kind,
+                stage="gap_matching",
+                message=f"Gap matching failed ({type(exc).__name__}).",
+                retryable=retryable,
+            )
+        )
         gap = build_mock(GapAnalysis)
         await _warn(state, deps, ["Could not compute the gap analysis; used a minimal one."])
     await _mark(state, deps, "gap_matching")
-    return {"gap": gap}
+    return {"gap": gap, "node_failures": failures, "prep_issues": issues}
 
 
 # Body sections a pack contributes to the planner prompt, and the total budget.
@@ -295,12 +567,24 @@ async def question_planner(state: PrepState, deps: Deps) -> PrepState:
             "the gap analysis):\n"
             f"{hint}"
         )
+    failures: list[str] = []
+    issues: list[PrepIssue] = []
     try:
         plan = await deps.llm.complete_json(
             system=system, user=user, schema=QuestionPlan
         )
     except Exception as exc:  # noqa: BLE001 - keystone must still emit a valid plan
         log.warning("question_planner failed, using minimal generic plan (%s)", exc)
+        failures.append("question_planner")
+        kind, retryable = _classify_llm_error(exc)
+        issues.append(
+            PrepIssue(
+                kind=kind,
+                stage="question_planner",
+                message=f"Question planner failed ({type(exc).__name__}); tailored plan unavailable.",
+                retryable=retryable,
+            )
+        )
         plan = build_mock(QuestionPlan)
         await _warn(
             state, deps, ["Could not tailor the question plan; used a generic one."]
@@ -309,4 +593,4 @@ async def question_planner(state: PrepState, deps: Deps) -> PrepState:
     # regardless of what the model echoed back.
     plan = plan.model_copy(update={"language_mode": req.language_mode})
     await _mark(state, deps, "question_planner")
-    return {"plan": plan}
+    return {"plan": plan, "node_failures": failures, "prep_issues": issues}

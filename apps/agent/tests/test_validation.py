@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
-from deepinterview_agent.core.validation import assess_text, validate_prep_inputs
-from deepinterview_agent.shared_models import LanguageMode, PrepRequest
+from deepinterview_agent.core.validation import (
+    assess_prep_inputs,
+    assess_text,
+    validate_prep_inputs,
+)
+from deepinterview_agent.shared_models import CandidateProfileInput, LanguageMode, PrepRequest
 
 _REAL_JD = (
     "We are hiring a Senior Backend Engineer to design and operate distributed "
@@ -146,3 +150,81 @@ def test_validate_all_real_no_warnings() -> None:
     )
     assert ok is True
     assert warnings == []
+
+
+def test_assess_empty_optional_company_skips_with_zero_warnings() -> None:
+    ass = assess_prep_inputs(_req(_REAL_CV, _REAL_JD, ""), cv_text=_REAL_CV)
+    assert ass.ok is True
+    assert ass.warnings == []
+    assert ass.issues == []
+    assert ass.company_ok is False
+    assert ass.company_status == "skipped"
+
+
+def test_assess_profile_only_without_cv_is_valid_minimal_profile() -> None:
+    profile = CandidateProfileInput(
+        name="A. Developer",
+        skills=["Python", "PostgreSQL"],
+    )
+    req = PrepRequest(
+        cv_url="",
+        jd_text=_REAL_JD,
+        company="",
+        language_mode=LanguageMode(primary="en", mixed=False),
+        candidate_profile=profile,
+    )
+    ass = assess_prep_inputs(req, cv_text="")
+    assert ass.ok is True
+    assert ass.profile_ok is True
+    assert ass.minimal_profile is True
+    assert ass.company_status == "skipped"
+    assert ass.warnings == []
+    assert any(
+        issue.kind == "input_missing" and "minimal profile" in issue.message
+        for issue in ass.issues
+    )
+
+
+def test_assess_rich_profile_without_cv_qualifies_for_complete_personalization() -> None:
+    from deepinterview_agent.shared_models import Project
+
+    rich_profile = CandidateProfileInput(
+        name="B. Architect",
+        headline="Backend Engineer building distributed Python and PostgreSQL services",
+        summary="Built multi-region billing APIs, idempotency workers, and SQL observability pipelines.",
+        skills=["Python", "FastAPI", "PostgreSQL", "Kafka"],
+        projects=[
+            Project(
+                name="Billing Ledger",
+                description="Implemented idempotent settlement workers in Python and PostgreSQL.",
+                tech=["Python", "PostgreSQL"],
+            )
+        ],
+    )
+    req = PrepRequest(
+        cv_url="",
+        jd_text=_REAL_JD,
+        company="",
+        language_mode=LanguageMode(primary="en", mixed=False),
+        candidate_profile=rich_profile,
+    )
+    ass = assess_prep_inputs(req, cv_text="")
+    assert ass.ok is True
+    assert ass.profile_ok is True
+    assert ass.minimal_profile is False
+    assert ass.company_status == "skipped"
+    assert ass.warnings == []
+    assert ass.issues == []
+
+
+def test_assess_rejects_when_cv_profile_and_jd_all_missing() -> None:
+    req = PrepRequest(
+        cv_url="",
+        jd_text="",
+        company="",
+        language_mode=LanguageMode(primary="en", mixed=False),
+    )
+    ass = assess_prep_inputs(req, cv_text="")
+    assert ass.ok is False
+    assert ass.company_status == "skipped"
+    assert any(i.kind == "input_missing" for i in ass.issues)

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { CompanyResearchStatusSchema } from "./primitives";
 
 export const CitationSchema = z.object({
   title: z.string(),
@@ -16,5 +17,6 @@ export const CompanyIntelSchema = z.object({
   interview_process: z.array(z.string()),
   recent_news: z.array(z.string()),
   citations: z.array(CitationSchema),
+  status: CompanyResearchStatusSchema.optional(),
 });
 export type CompanyIntel = z.infer<typeof CompanyIntelSchema>;

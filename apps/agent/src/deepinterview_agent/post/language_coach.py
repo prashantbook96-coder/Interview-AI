@@ -8,6 +8,7 @@ clamped here so the report is well-formed regardless of the provider.
 
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING
 
 from ..shared_models import LanguageReport
@@ -28,12 +29,22 @@ def _clamp_score(value: float) -> float:
     return max(0.0, min(5.0, float(value)))
 
 
-async def coach(ctx: InterviewContext, deps: Deps) -> LanguageReport:
+async def coach(
+    ctx: InterviewContext,
+    deps: Deps,
+    *,
+    semaphore: asyncio.Semaphore | None = None,
+) -> LanguageReport:
     """Produce the spoken-language report for the interview."""
     transcript = _transcript(ctx)
     primary = ctx.plan.language_mode.primary
     system, user = language_coach_prompts(transcript, primary)
-    report = await deps.llm.complete_json(system=system, user=user, schema=LanguageReport)
+    llm = getattr(deps, "score_llm", None) or deps.llm
+    if semaphore is not None:
+        async with semaphore:
+            report = await llm.complete_json(system=system, user=user, schema=LanguageReport)
+    else:
+        report = await llm.complete_json(system=system, user=user, schema=LanguageReport)
 
     # Normalize the numeric fields into their documented ranges.
     return report.model_copy(

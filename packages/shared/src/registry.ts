@@ -15,7 +15,10 @@ import * as Coach from "./coach";
 export const SCHEMAS: Record<string, ZodType> = {
   Project: C.ProjectSchema,
   Education: C.EducationSchema,
+  CandidateSkill: C.CandidateSkillSchema,
+  CandidateProfileInput: C.CandidateProfileInputSchema,
   CandidateProfile: C.CandidateProfileSchema,
+  JobEvidence: J.JobEvidenceSchema,
   JobSpec: J.JobSpecSchema,
   Citation: Co.CitationSchema,
   CompanyIntel: Co.CompanyIntelSchema,
@@ -23,6 +26,7 @@ export const SCHEMAS: Record<string, ZodType> = {
   RubricItem: Q.RubricItemSchema,
   PlannedQuestion: Q.PlannedQuestionSchema,
   LanguageMode: P.LanguageModeSchema,
+  PrepIssue: P.PrepIssueSchema,
   QuestionPlan: Q.QuestionPlanSchema,
   AnswerRecord: A.AnswerRecordSchema,
   CompetencyScore: S.CompetencyScoreSchema,

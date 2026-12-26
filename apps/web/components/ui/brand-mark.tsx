@@ -1,9 +1,7 @@
 /**
- * <BrandMark> — the small-context DeepInterview mark ("Di" as pure geometry,
+ * <BrandMark> — the small-context Interview AI mark ("iA" as pure geometry,
  * the i's tittle as the indigo speaking dot). Inline SVG so it renders
- * identically everywhere — no font dependency, no asset request. The
- * large-context variant (with the prep → interview → feedback loop arc)
- * lives in assets/logo.svg for the README hero and big lockups.
+ * identically everywhere — no font dependency, no asset request.
  */
 export function BrandMark({
   size = 22,
@@ -33,19 +31,26 @@ export function BrandMark({
         strokeWidth="1.5"
       />
       <path
-        d="M38 40 H56 A30 30 0 0 1 56 100 H38 Z"
-        fill="none"
-        stroke="#1A1A1A"
-        strokeWidth="10"
-        strokeLinejoin="round"
-      />
-      <path
-        d="M101 62 V100"
+        d="M44 62 V100"
         stroke="#1A1A1A"
         strokeWidth="10"
         strokeLinecap="round"
       />
-      <circle cx="101" cy="45" r="6.5" fill="#4338CA" />
+      <circle cx="44" cy="45" r="6.5" fill="#4338CA" />
+      <path
+        d="M68 100 L86 40 L104 100"
+        fill="none"
+        stroke="#1A1A1A"
+        strokeWidth="10"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M74 82 H98"
+        stroke="#1A1A1A"
+        strokeWidth="9"
+        strokeLinecap="round"
+      />
     </svg>
   );
 }

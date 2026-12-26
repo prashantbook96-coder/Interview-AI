@@ -47,9 +47,13 @@ function isTerminal(status: ClientSessionView["status"]): boolean {
 const STATUS_BADGE: Record<ClientSessionView["status"], string> = {
   prep: "Preparing",
   ready: "Ready",
+  interview_complete: "Complete",
+  scoring: "Scoring",
   rejected: "Needs input",
   error: "Error",
   complete: "Complete",
+  degraded: "Partial report",
+  scoring_failed: "Scoring failed",
   no_answers: "Complete",
   not_found: "Not found",
   stalled: "Stalled",
@@ -107,7 +111,7 @@ export function PrepSummary({
   return (
     <main className="mx-auto max-w-[920px] px-6 py-12">
       <header className="flex items-center justify-between">
-        <Eyebrow>DeepInterview</Eyebrow>
+        <Eyebrow>Interview AI</Eyebrow>
         <Badge variant="outline">{STATUS_BADGE[status]}</Badge>
       </header>
 

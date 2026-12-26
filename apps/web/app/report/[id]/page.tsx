@@ -2,7 +2,7 @@ import Link from "next/link";
 import { AlertTriangle } from "lucide-react";
 import { type ScoreCard, type InterviewContext } from "@deepinterview/shared";
 import { serverEnv } from "@/lib/env";
-import { SessionViewSchema } from "@/lib/session";
+import { SessionViewSchema, resolveSessionLifecycle } from "@/lib/session";
 import { SAMPLE_SCORECARD, SAMPLE_INTERVIEW } from "@/lib/sample-scorecard";
 import { Eyebrow } from "@/components/ui/eyebrow";
 import { Badge } from "@/components/ui/badge";
@@ -49,12 +49,14 @@ interface Loaded {
   state: ReportState;
   scorecard: ScoreCard;
   /**
-   * The agent deliberately persists degraded cards (numbers-only when the
-   * narrative LLM call fails — see the agent's `_degraded_scorecard`). When the
-   * persisted card is missing its narrative (or its scores), we still render
-   * the report but flag it so the page shows an honest partial-report notice.
+   * The agent deliberately persists degraded cards (e.g. when the narrative or
+   * subset of questions/model answers failed). Flagged explicitly so the UI
+   * shows an honest partial-report notice instead of silent success.
    */
   degraded: boolean;
+  scoringWarnings: string[];
+  scoringInProgress: boolean;
+  scoringFailed: boolean;
   context: InterviewContext | null;
   company: string | null;
   role: string | null;
@@ -72,6 +74,9 @@ async function load(id: string): Promise<Loaded> {
     state: "sample",
     scorecard: SAMPLE_SCORECARD,
     degraded: false,
+    scoringWarnings: [],
+    scoringInProgress: false,
+    scoringFailed: false,
     context: null,
     company: SAMPLE_INTERVIEW.company,
     role: SAMPLE_INTERVIEW.role,
@@ -88,66 +93,52 @@ async function load(id: string): Promise<Loaded> {
     if (!parsed.success) return sample;
 
     const view = parsed.data;
+    const lifecycle = resolveSessionLifecycle(view);
     const base = {
       degraded: false,
+      scoringWarnings: [] as string[],
+      scoringInProgress: false,
+      scoringFailed: false,
       context: view.context,
       company: view.context?.job.company_name ?? null,
       role: view.context?.job.title ?? null,
     };
-    const answers = view.context?.answers.length ?? 0;
-    const hasScores = (view.scorecard?.competency_scores?.length ?? 0) > 0;
 
-    // Honest empty: no answers were captured. New sessions are flagged
-    // `no_answers`; legacy rows may be `complete` with a blank (score-less) card.
-    if (
-      view.status === "no_answers" ||
-      (answers === 0 && !!view.scorecard && !hasScores)
-    ) {
+    if (lifecycle.interview_status === "no_answers") {
       return { ...base, state: "empty", scorecard: SAMPLE_SCORECARD };
     }
-    // `error` now also covers a scoring (evaluate) failure for an answered
-    // interview — retriable, so the error copy invites a re-run.
-    if (view.status === "error" || view.status === "rejected") {
-      return { ...base, state: "error", scorecard: SAMPLE_SCORECARD };
+    if (
+      lifecycle.interview_status === "failed" ||
+      lifecycle.scoring_status === "failed"
+    ) {
+      return {
+        ...base,
+        state: "error",
+        scoringFailed: lifecycle.scoring_status === "failed",
+        scorecard: SAMPLE_SCORECARD,
+      };
     }
-    // A persisted card ALWAYS renders — the agent deliberately writes degraded
-    // (numbers-only / narrative-less) cards, and a `complete` session is
-    // terminal: polling it forever would never change anything. Flag partial
-    // cards so the page shows an honest notice instead of silent blanks.
-    if (view.scorecard && (hasScores || view.status === "complete")) {
-      const c = view.scorecard;
-      const narrativeMissing =
-        c.strengths.length === 0 &&
-        c.weaknesses.length === 0 &&
-        c.model_answers.length === 0;
+    if (lifecycle.report_available && view.scorecard) {
       return {
         ...base,
         state: "ready",
-        scorecard: c,
-        degraded: !hasScores || narrativeMissing,
+        scorecard: view.scorecard,
+        degraded: lifecycle.scoring_status === "degraded",
+        scoringWarnings: view.scorecard.scoring_warnings ?? [],
       };
     }
-    // `complete` but no card at all (partial/legacy write): terminal — treat as
-    // a retriable scoring error rather than polling forever.
-    if (view.status === "complete") {
-      return { ...base, state: "error", scorecard: SAMPLE_SCORECARD };
-    }
-    // Prep still running: the interview hasn't happened, so don't claim to be
-    // scoring it. Genuinely transient — poll.
     if (view.status === "prep") {
       return { ...base, state: "preparing", scorecard: SAMPLE_SCORECARD };
     }
-    // Prepped, but nothing was ever recorded. Only the voice worker writes a
-    // terminal status (`complete` / `no_answers`), so if it never joined the
-    // room this session stays `ready` forever — polling it was the infinite
-    // "Scoring your interview…" spinner in #67. Answer the user's real question
-    // instead: the interview hasn't run.
-    if (answers === 0) {
+    if (lifecycle.interview_status === "not_started") {
       return { ...base, state: "waiting", scorecard: SAMPLE_SCORECARD };
     }
-    // Answers exist but no card yet — scoring really is in flight. Poll, but
-    // the poller gives up and says so rather than spinning forever.
-    return { ...base, state: "scoring", scorecard: SAMPLE_SCORECARD };
+    return {
+      ...base,
+      state: "scoring",
+      scoringInProgress: lifecycle.scoring_status === "in_progress",
+      scorecard: SAMPLE_SCORECARD,
+    };
   } catch {
     return sample;
   }
@@ -198,7 +189,7 @@ function StatusShell({ children }: { children: React.ReactNode }) {
     <main className="mx-auto max-w-[920px] px-6 py-12">
       <header className="flex items-center justify-between">
         <Link href="/" className="no-underline">
-          <Eyebrow>DeepInterview</Eyebrow>
+          <Eyebrow>Interview AI</Eyebrow>
         </Link>
       </header>
       <div className="mt-16 flex justify-center">{children}</div>
@@ -238,9 +229,12 @@ export default async function ReportPage({
             <p className="max-w-sm text-sm leading-relaxed text-muted">
               {preparing
                 ? "Reading your CV and the job description to build your question plan. This page updates automatically."
-                : "Hang tight — we’re analyzing your answers. This page updates automatically the moment your report is ready."}
+                : loaded.scoringInProgress
+                  ? "Analyzing your answers and generating your report now. This page updates automatically the moment it is ready."
+                  : "Your interview finished — queued for scoring now. This page updates automatically the moment your report is ready."}
             </p>
             <ScoringPoll
+              sessionId={id}
               stalledMessage={
                 preparing
                   ? "Prep is taking longer than expected. It runs on your configured LLM provider — check the agent logs for a failing prep stage, then reload."
@@ -380,7 +374,7 @@ export default async function ReportPage({
       {/* Header */}
       <header className="flex items-center justify-between">
         <Link href="/" className="no-underline">
-          <Eyebrow>DeepInterview</Eyebrow>
+          <Eyebrow>Interview AI</Eyebrow>
         </Link>
         {loaded.state === "sample" && (
           <Badge variant="outline">Preview (sample data)</Badge>
@@ -399,19 +393,28 @@ export default async function ReportPage({
         </p>
       </div>
 
-      {/* Partial (degraded) card: the agent persisted it without the full
-          narrative — show what's there, with an honest notice. */}
+      {/* Partial (degraded) card: the agent persisted partial results — show
+          what succeeded with an honest warning and never mask as full success. */}
       {loaded.degraded && (
         <div className="mt-6 flex items-start gap-2 rounded-[10px] border border-line bg-accent-soft px-3.5 py-2.5 text-[13px] leading-relaxed text-ink-soft">
           <AlertTriangle
             className="mt-0.5 h-4 w-4 shrink-0 text-accent"
             aria-hidden
           />
-          <span>
-            Partial report: the detailed narrative was unavailable when this
-            interview was scored. Your scores are preserved — re-run scoring to
-            get the full write-up and model answers.
-          </span>
+          <div>
+            <span>
+              Partial report: part of the detailed scoring or narrative was
+              unavailable when this interview was scored. Validated scores are
+              preserved — re-run scoring for the complete report.
+            </span>
+            {loaded.scoringWarnings.length > 0 && (
+              <ul className="mt-1.5 list-disc pl-4 text-xs text-muted">
+                {loaded.scoringWarnings.map((warning, i) => (
+                  <li key={i}>{warning}</li>
+                ))}
+              </ul>
+            )}
+          </div>
         </div>
       )}
 

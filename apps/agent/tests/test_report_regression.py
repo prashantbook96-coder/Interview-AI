@@ -40,6 +40,7 @@ from deepinterview_agent.shared_models import (
     PrepRequest,
     ScoreCard,
 )
+from prep_doubles import with_test_prep_deps
 
 # A substantive spoken answer (~50 words): comfortably above any thinness
 # threshold and unambiguously "real speech" for the recovery scenarios.
@@ -67,7 +68,7 @@ def _prep_userdata() -> tuple[Deps, InterviewUserdata]:
         company="ExampleCorp",
         language_mode=LanguageMode(primary="en", mixed=False),
     )
-    session_id = asyncio.run(run_prep(req, deps))
+    session_id = asyncio.run(run_prep(req, with_test_prep_deps(deps)))
     ctx = asyncio.run(deps.repo.load_context(session_id))
     assert ctx is not None, "prep must yield a ready context"
     return deps, InterviewUserdata(ctx=ctx, session_id=ctx.session_id)

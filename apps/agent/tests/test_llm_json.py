@@ -76,3 +76,136 @@ def test_loads_json_leaves_cloud_responses_untouched() -> None:
     """No <think> tags means byte-identical behaviour for Gemini/OpenAI."""
     assert _loads_json('{"a": 1}') == {"a": 1}
     assert _loads_json('```json\n{"a": 1}\n```') == {"a": 1}
+
+
+# --- GeminiLLM thinking config, truncation guard, and bounded 429 policy ----
+
+
+def test_gemini_llm_thinking_config_per_model_family() -> None:
+    import asyncio
+    from types import SimpleNamespace
+
+    from pydantic import BaseModel
+
+    from deepinterview_agent.core.adapters.llm import GeminiLLM
+
+    class _Mini(BaseModel):
+        ok: bool
+
+    captured: list[dict] = []
+
+    class _FakeModels:
+        async def generate_content(self, *, model, contents, config):
+            captured.append({"model": model, "config": config})
+            return SimpleNamespace(text='{"ok": true}', candidates=[])
+
+    class _FakeClient:
+        aio = SimpleNamespace(models=_FakeModels())
+
+    g3 = GeminiLLM(
+        "key",
+        "gemini-3.5-flash-lite",
+        max_output_tokens=4096,
+        thinking_budget=0,
+        thinking_level="minimal",
+        schema_max_output_tokens={"_BatchEvalResponse": 2048},
+    )
+    g3._client = lambda: _FakeClient()  # type: ignore[method-assign]
+    asyncio.run(g3.complete_json(system="s", user="u", schema=_Mini))
+    assert captured[-1]["config"]["thinking_config"] == {"thinking_level": "minimal"}
+    assert captured[-1]["config"]["max_output_tokens"] == 4096
+
+    g25 = GeminiLLM(
+        "key",
+        "gemini-2.5-flash",
+        max_output_tokens=2048,
+        thinking_budget=0,
+        thinking_level="minimal",
+    )
+    g25._client = lambda: _FakeClient()  # type: ignore[method-assign]
+    asyncio.run(g25.complete_json(system="s", user="u", schema=_Mini))
+    assert captured[-1]["config"]["thinking_config"] == {"thinking_budget": 0}
+    assert captured[-1]["config"]["max_output_tokens"] == 2048
+
+
+def test_gemini_llm_rejects_max_tokens_truncation() -> None:
+    import asyncio
+    from types import SimpleNamespace
+
+    import pytest
+    from pydantic import BaseModel
+
+    from deepinterview_agent.core.adapters.llm import (
+        GeminiLLM,
+        TruncatedLLMResponseError,
+    )
+
+    class _Mini(BaseModel):
+        ok: bool
+
+    class _FakeModels:
+        async def generate_content(self, *, model, contents, config):
+            return SimpleNamespace(
+                text='{"ok": true}',
+                candidates=[SimpleNamespace(finish_reason="MAX_TOKENS")],
+            )
+
+    llm = GeminiLLM("key", "gemini-3.5-flash-lite", max_output_tokens=2048)
+    llm._client = lambda: SimpleNamespace(aio=SimpleNamespace(models=_FakeModels()))  # type: ignore[method-assign]
+
+    with pytest.raises(TruncatedLLMResponseError):
+        asyncio.run(llm.complete_json(system="s", user="u", schema=_Mini))
+
+
+def test_gemini_llm_bounded_retry_vs_daily_quota_fail_fast(monkeypatch) -> None:
+    import asyncio
+    from types import SimpleNamespace
+
+    import pytest
+
+    from deepinterview_agent.core.adapters.llm import GeminiLLM, QuotaExhaustedError
+
+    async def _no_sleep(_sec):
+        return None
+
+    monkeypatch.setattr(asyncio, "sleep", _no_sleep)
+
+    class _FakeErr(Exception):
+        def __init__(self, code: int, msg: str):
+            super().__init__(msg)
+            self.code = code
+            self.message = msg
+
+    # Transient RPM 429 retries at most once (2 calls total) then succeeds.
+    transient_calls = 0
+
+    class _TransientModels:
+        async def generate_content(self, *, model, contents, config):
+            nonlocal transient_calls
+            transient_calls += 1
+            if transient_calls == 1:
+                raise _FakeErr(429, "429 RESOURCE_EXHAUSTED: rate limit per minute")
+            return SimpleNamespace(text="recovered", candidates=[])
+
+    llm = GeminiLLM("key", "gemini-3.5-flash-lite", timeout_sec=30.0, max_retries=1)
+    llm._client = lambda: SimpleNamespace(aio=SimpleNamespace(models=_TransientModels()))  # type: ignore[method-assign]
+    assert asyncio.run(llm.complete_text(system="s", user="u")) == "recovered"
+    assert transient_calls == 2
+
+    # Daily quota exhaustion fails fast with 0 retries.
+    daily_calls = 0
+
+    class _DailyModels:
+        async def generate_content(self, *, model, contents, config):
+            nonlocal daily_calls
+            daily_calls += 1
+            raise _FakeErr(
+                429,
+                "429 RESOURCE_EXHAUSTED: GenerateRequestsPerDayPerProjectPerModel limit: 0",
+            )
+
+    llm2 = GeminiLLM("key", "gemini-3.5-flash-lite", timeout_sec=30.0, max_retries=1)
+    llm2._client = lambda: SimpleNamespace(aio=SimpleNamespace(models=_DailyModels()))  # type: ignore[method-assign]
+    with pytest.raises(QuotaExhaustedError):
+        asyncio.run(llm2.complete_text(system="s", user="u"))
+    assert daily_calls == 1

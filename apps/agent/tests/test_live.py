@@ -26,11 +26,12 @@ from deepinterview_agent.shared_models import (
     LanguageMode,
     PrepRequest,
 )
+from prep_doubles import with_test_prep_deps
 
 
 def _build_context() -> InterviewContext:
     """Run the offline prep pipeline and load the resulting InterviewContext."""
-    deps = build_deps()
+    deps = with_test_prep_deps(build_deps())
     req = PrepRequest(
         cv_url="https://example.com/cv.pdf",
         jd_text="Senior Backend Engineer building distributed payment systems in Python.",

@@ -26,6 +26,7 @@ from deepinterview_agent.shared_models import (
     ScoreCard,
     ScoreRequest,
 )
+from prep_doubles import with_test_prep_deps
 
 
 def _request() -> PrepRequest:
@@ -67,7 +68,7 @@ def _deps_with_verifier(enabled: bool):
 
 
 def _prepare(deps) -> tuple[str, InterviewContext]:
-    session_id = asyncio.run(run_prep(_request(), deps))
+    session_id = asyncio.run(run_prep(_request(), with_test_prep_deps(deps)))
     ctx = _seed_answers(session_id, deps)
     return session_id, ctx
 

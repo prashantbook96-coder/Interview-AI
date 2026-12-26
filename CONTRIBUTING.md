@@ -1,166 +1,293 @@
-# Contributing to DeepInterview
+# Contributing to Interview AI
 
-Thanks for helping build an open, multilingual, voice-first interview coach. This guide gets you from a clean clone to a green test run, explains how the monorepo is organized, and describes the conventions we hold PRs to.
+Thank you for your interest in contributing to **Interview AI**, a voice-first AI-powered mock interview and career preparation platform.
 
-DeepInterview is an **early open build**. The most valuable contributions right now are **language packs**, **provider adapters**, and **accessibility** — see [`docs/GOOD_FIRST_ISSUES.md`](docs/GOOD_FIRST_ISSUES.md).
+This guide explains the development environment, repository structure, contribution expectations, testing practices, and submission workflow.
 
----
+Interview AI combines interview preparation, adaptive mock interviews, voice interaction, feedback, and performance reporting to help candidates improve their interview readiness.
 
-## 1. Dev setup
+## 1. Development Setup
 
-**Prerequisites**
+### Prerequisites
 
-- **Node 20+** (22 recommended — `.nvmrc` pins it; `nvm use` honors it).
-- **pnpm 11** (the repo pins `packageManager: pnpm@11.x` — Corepack will pick it up: `corepack enable`).
-- **Python 3.11+** with **[uv](https://docs.astral.sh/uv/)** — only needed to work on the agent (`apps/agent`) or the knowledge service (`services/lightrag`).
-- **Docker** — only needed for the full-stack `docker compose` path.
+Before starting development, ensure you have the following installed:
 
-**The 60-second offline setup (no API keys required)**
+- **Node.js 22** recommended. See `.nvmrc` for the project's configured version.
+- **pnpm 11** for the JavaScript and TypeScript workspace.
+- **Python 3.11+** for the backend and AI agent components.
+- **uv** for Python dependency management.
+- **Git** for source control.
+- **Docker** when working with services that require containerized infrastructure.
 
-```bash
-git clone https://github.com/ngoanpv/DeepInterview.git
-cd deepinterview
+### Local Development
 
-pnpm install      # JS/TS workspace (apps/web, packages/shared, cli)
-pnpm build        # turbo build — compiles shared contracts first, then cli + web
-pnpm test         # TS tests + TS↔Pydantic parity + pipeline tests, all offline
-```
-
-For the Python agent:
+Clone the repository and enter the project directory:
 
 ```bash
-uv --directory apps/agent sync          # create the venv + install deps
-uv --directory apps/agent run pytest    # agent tests (prep/live/post, mock adapters)
+git clone https://github.com/prashantbook96-coder/Interview-AI.git
+cd Interview-AI
 ```
 
-Scaffold your env file (copies `.env.example` → `.env`; fill keys in by hand for now):
+Install the frontend and shared workspace dependencies:
 
 ```bash
-pnpm deepinterview init        # requires `pnpm build` first (cli builds to cli/dist/)
+pnpm install
+pnpm build
 ```
 
-### Running offline (the mock-first rule)
+Run the frontend locally:
 
-**You should never need a paid API key to develop or run the test suite.** When a provider key is absent, the agent resolves to **mock adapters** (`apps/agent/src/deepinterview_agent/core/adapters/mock.py`) that return minimal valid, schema-shaped data. This keeps CI hermetic and lets new contributors run the whole prep→live→post flow on day one.
+```bash
+pnpm --filter @deepinterview/web dev --port 3002
+```
 
-If you add a feature that talks to a provider, it **must** degrade to a mock so the offline path stays green.
+Frontend:
 
----
+```text
+http://localhost:3002
+```
 
-## 2. Monorepo map
+### Python Agent Setup
 
-pnpm + Turborepo. The TS **web** and Python **agent** are co-equal runtimes that share one cross-language contract.
+Install the Python agent dependencies:
 
-| Path | What it owns | Language |
+```bash
+uv sync --directory apps/agent --extra livekit --extra gemini
+```
+
+Run backend tests:
+
+```bash
+uv --directory apps/agent run pytest
+```
+
+Backend API:
+
+```text
+http://127.0.0.1:8000
+```
+
+API documentation:
+
+```text
+http://127.0.0.1:8000/docs
+```
+
+### Environment Configuration
+
+Interview AI uses environment variables for provider configuration, API credentials, and optional service integrations.
+
+- Refer to `.env.example` for supported configuration variables.
+- Keep API keys and credentials in local environment files.
+- Never commit `.env`, `apps/agent/.env`, or `apps/web/.env.local`.
+- Never expose private credentials in issues, pull requests, screenshots, or logs.
+
+Some features require external AI providers or services to be configured before they can run.
+
+## 2. Repository Structure
+
+Interview AI is organized as a monorepo containing frontend, backend, shared contracts, AI workflows, and supporting services.
+
+| Path | Responsibility | Technology |
 |---|---|---|
-| `packages/shared` | **The contract.** `InterviewContext`, `QuestionPlan`, `ScoreCard`, REST + room contracts. TS source of truth, mirrored as Pydantic. **Build first; change carefully.** | TS (Zod) |
-| `apps/web` | UI, auth, CV upload, LiveKit token endpoint, all screens (`/setup`, `/interview/[id]`, `/report/[id]`, `/prep`). Knows nothing about LLM/STT/TTS. | Next.js 16 / React 19 / TS |
-| `apps/agent` | The live voice loop + LangGraph prep/post pipelines + avatar render util + skill distiller. Provider **adapters** live in `core/adapters/`. | Python 3.11 (uv) |
-| `services/lightrag` | LightRAG + RAG-Anything knowledge sidecar (Docker, `:9621`) for the Prep Coach. | Python (Docker) |
-| `cli/` | The `deepinterview` CLI / first-run init wizard — the adoption lever. | TS (tsup) |
-| `skills/` | Versioned company playbooks + rubrics (Markdown + YAML frontmatter). | Markdown/YAML |
-| `scripts/` | Setup / dev / release scripts, incl. `scripts/veo/` (avatar prompts + render). | mixed |
-| `tests/` | Cross-cutting / e2e tests. | mixed |
-| `docs/` | Architecture + deploy docs ([`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) is the entry point). | Markdown |
+| `apps/web/` | Frontend, authentication, CV upload, interview screens, preparation, and reports | Next.js, React, TypeScript |
+| `apps/agent/` | AI interview agent, preparation and post-interview workflows, voice interaction, and provider adapters | Python, FastAPI, LiveKit |
+| `packages/shared/` | Shared contracts, schemas, and data structures | TypeScript, Zod |
+| `services/lightrag/` | Knowledge retrieval and supporting RAG infrastructure | Python, Docker |
+| `cli/` | Command-line utilities and project initialization | TypeScript |
+| `skills/` | Interview playbooks, role-specific preparation materials, and rubrics | Markdown, YAML |
+| `scripts/` | Development, setup, and supporting automation | Mixed |
+| `tests/` | Cross-component and automated tests | Mixed |
+| `docs/` | Architecture, development, and deployment documentation | Markdown |
 
-**Cross-language rule:** Python cannot import the TS package, so `packages/shared` is the TS source of truth and the Pydantic models mirror it **field-for-field**. A parity check test enforces this — if you change a contract, update both sides and the parity test will tell you if they drift.
+### Shared Contract Rule
 
----
+The shared package defines important data contracts used by the frontend and backend.
 
-## 3. The work-package model
+When changing shared structures, ensure that the relevant Python models and TypeScript schemas remain consistent.
 
-The build is organized as **13 work packages (WP-0…WP-13)**. Each WP has deliverables, an interface contract, and acceptance criteria; the current status and per-package scope are tracked in the GitHub issues and [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+Changes to shared contracts should be reviewed carefully because they can affect multiple application components.
 
-- **Scope a PR to one WP** (or a slice of one). Small, reviewable PRs merge faster.
-- WP-0 (`packages/shared`) blocks everything — coordinate before changing a contract.
-- Reference the WP in your PR title, e.g. `feat(wp-5): add Deepgram STT adapter`.
+## 3. Contribution Guidelines
 
----
+We welcome contributions that improve Interview AI's reliability, accessibility, usability, maintainability, and interview preparation experience.
 
-## 4. The provider-adapter pattern (mock-first)
+Potential contribution areas include:
 
-Providers are pluggable behind small `Protocol` interfaces in `apps/agent/src/deepinterview_agent/core/adapters/base.py` (`LLMAdapter`, `SearchAdapter`, `EmbeddingsAdapter`; STT/TTS adapters arrive with the live loop). To add a provider:
+- Frontend usability and accessibility.
+- Interview preparation workflows.
+- Voice interaction reliability.
+- AI provider integration and adapter improvements.
+- Interview feedback and reporting.
+- Testing and error handling.
+- Documentation and developer experience.
+- Language support and localization.
+- Interview playbooks and role-specific preparation materials.
 
-1. Implement the relevant Protocol in a new module under `core/adapters/`.
-2. Wire it into adapter selection so it's chosen by the matching `*_PROVIDER` env var.
-3. Keep the **mock fallback** intact (no key set → mock).
-4. Add a test that runs against the mock so CI stays offline.
+### Keep Contributions Focused
 
-This is the cleanest first contribution — see the good-first-issues for a worked example (Deepgram STT).
+- Prefer small, reviewable changes.
+- Avoid unrelated modifications in a single pull request.
+- Explain the problem your contribution solves.
+- Describe the implementation and relevant design decisions.
+- Include tests or verification steps when appropriate.
+- Avoid modifying frozen or accepted baseline functionality without explicit project approval.
 
----
+## 4. AI Provider Integration
 
-## 5. Conventions
+Interview AI may integrate with external AI, speech, and knowledge providers.
 
-### Commits & PRs
+When adding or improving a provider integration:
 
-- **[Conventional Commits](https://www.conventionalcommits.org/):** `feat:`, `fix:`, `docs:`, `chore:`, `refactor:`, `test:` — with the WP scope where it applies (`feat(wp-9): …`).
-- **Small PRs, one concern.** Link the issue. Describe what you changed and how you verified it offline.
-- Fill in the PR template (it's auto-applied).
+- Keep provider-specific logic isolated where possible.
+- Use existing adapter patterns and configuration conventions.
+- Handle missing configuration and provider failures gracefully.
+- Avoid exposing API keys or sensitive provider responses.
+- Preserve the existing interview workflow and shared contracts.
+- Add tests for error handling and fallback behavior where applicable.
 
-### Code style
+Provider integrations should not introduce unnecessary blocking operations into the live interview response path.
 
-- **TS / web / cli:** Prettier formats everything. Run `pnpm format` (write) or `pnpm lint` (check) before pushing. TypeScript is **strict**.
-- **Python / agent:** **Ruff** for lint + format. Run it via `uv --directory apps/agent run ruff check` and `… ruff format`. Type hints required on public functions.
-- **i18n:** every user-facing string goes through the i18n layer (`apps/web/lib/i18n/messages/`), EN default. Don't hardcode display strings.
-- **Keep the live loop lean:** no blocking network/RAG I/O on the turn path — all heavy work happens in prep or post (handoff §4.3).
+## 5. Commit Messages and Pull Requests
 
-### Tests
+Interview AI uses clear, descriptive commit messages inspired by Conventional Commits.
 
-- Run `pnpm test` (TS) and `uv --directory apps/agent run pytest` (Python) before opening a PR. Both must pass **offline**.
-- New contracts need a parity test; new pipelines need at least one mock-adapter test.
+Recommended prefixes:
 
----
+- `feat:` — New functionality.
+- `fix:` — Bug fixes.
+- `docs:` — Documentation changes.
+- `chore:` — Maintenance and configuration.
+- `refactor:` — Internal restructuring without intended behavior changes.
+- `test:` — Test additions or improvements.
+- `style:` — Formatting or style-only changes.
 
-## 6. Contributing skill packs (question banks)
+### Examples
 
-Interview playbooks live in [`skills/`](skills/) as Markdown + YAML frontmatter
-and are injected straight into the question planner — the content you write
-shapes real interviews. Model yours on the committed `generic-*.md` packs.
-
-**Conventions** (full schema + how retrieval matches and ranks: [`skills/SCHEMA.md`](skills/SCHEMA.md)):
-
-- `company: generic` for role-level packs that should serve any company; a real
-  company name only for company-specific playbooks.
-- `role` is a **kebab-case slug** (`backend-engineer`) — matched by token
-  subset against live JD titles.
-- `status: draft` on contributions; maintainers flip status on review.
-
-**Validate before opening a PR:**
-
-```bash
-pnpm build                      # once, to build the CLI
-pnpm deepinterview skills lint  # schema + convention checks on skills/
+```text
+docs: customize contributing guide for Interview AI
+feat: improve interview preparation workflow
+fix: handle voice session connection failures
+test: add interview report validation tests
+chore: update development configuration
 ```
 
-**Content policy (hard requirement).** Packs must be **recollection-based,
-generalized, and de-identified**. Describe patterns and themes ("a system-design
-round probing multi-region consistency"), never claimed-verbatim transcripts.
-Do **not** contribute: question dumps from leaked or internal sources, anything
-you're under NDA about, copyrighted interview-prep material, or personal data
-about candidates or interviewers. PRs that can't credibly meet this bar are
-rejected — provenance ("based on my onsite in 2026-06") helps us say yes.
+Keep commits focused and avoid combining unrelated changes.
 
----
+### Pull Request Requirements
 
-## 7. Licensing, DCO sign-off & the `/ee` boundary
+A pull request should include:
 
-- **The project is [Apache-2.0](LICENSE).** By contributing you agree your contribution is licensed under Apache 2.0.
-- **Sign off your commits (DCO).** We use the lightweight [Developer Certificate of Origin](https://developercertificate.org/) instead of a CLA — no paperwork, no bot. Just add a `Signed-off-by` line by committing with the `-s` flag:
+- A clear summary of the changes.
+- The reason for the change.
+- Relevant issue references, if applicable.
+- Testing or verification performed.
+- Any configuration or documentation updates required.
+- Confirmation that no secrets or unrelated files were added.
 
-  ```bash
-  git commit -s -m "feat(wp-5): add Deepgram STT adapter"
-  ```
+## 6. Code Quality and Testing
 
-  This certifies you wrote the change (or have the right to submit it) under the project's license. Forgot it on an existing commit? `git commit --amend -s` (or `git rebase --signoff` for a range), then force-push your branch.
-- **Never commit secrets.** Keys live in `.env` only (gitignored). See [SECURITY.md](SECURITY.md).
+### TypeScript and Frontend
 
----
+- Follow the existing TypeScript conventions.
+- Keep types explicit and maintainable.
+- Follow the project's formatting and linting configuration.
+- Avoid unnecessary changes to shared contracts.
 
-## 8. Getting help
+Suggested checks:
 
-- 🗣️ [GitHub Discussions](https://github.com/ngoanpv/DeepInterview/discussions) for questions and design chat.
-- 🐛 [Issues](https://github.com/ngoanpv/DeepInterview/issues) for bugs/features (use the templates).
-- 📜 Be kind — we follow the [Code of Conduct](CODE_OF_CONDUCT.md).
+```bash
+pnpm lint
+pnpm test
+```
 
-Welcome aboard. 🌍
+### Python and Backend
+
+- Follow existing Python conventions.
+- Use type hints where appropriate.
+- Keep provider and workflow logic modular.
+- Avoid introducing unnecessary dependencies.
+
+Suggested test command:
+
+```bash
+uv --directory apps/agent run pytest
+```
+
+### Testing Expectations
+
+Before submitting a contribution:
+
+- Run the relevant tests.
+- Verify the affected workflow locally when possible.
+- Document any tests that could not be run.
+- Do not claim tests passed if they were not executed.
+
+## 7. Contributing Interview Playbooks
+
+Interview AI may use role-specific preparation materials, interview playbooks, and evaluation rubrics.
+
+Contributions should:
+
+- Provide original or appropriately licensed content.
+- Use generalized interview themes and preparation guidance.
+- Avoid sharing confidential company interview materials.
+- Avoid leaked question banks or private candidate information.
+- Avoid copyrighted preparation content without permission.
+- Avoid claiming that questions are guaranteed to appear in real interviews.
+
+The objective is to help candidates practice and improve, not to reproduce confidential hiring materials.
+
+## 8. Licensing and Contributor Responsibilities
+
+Interview AI uses the MIT License for materials that are appropriately licensed under it.
+
+By submitting a contribution, you confirm that:
+
+- You created the contribution yourself, or have permission to submit it.
+- You have the right to license your contribution under the applicable project terms.
+- Your contribution does not knowingly violate third-party intellectual property rights.
+- You will preserve required copyright, attribution, and licensing notices.
+
+The repository may contain inherited code, third-party libraries, or integrations governed by separate license terms.
+
+The MIT License does not automatically replace or override the licensing obligations of those components.
+
+Please review the repository's `LICENSE` and applicable third-party notices before contributing.
+
+## 9. Security and Responsible Development
+
+Never commit:
+
+- API keys or provider credentials.
+- Passwords, tokens, or private certificates.
+- Personal candidate information.
+- Confidential interview transcripts.
+- Sensitive production configuration.
+
+For security-sensitive issues, use the reporting instructions in `SECURITY.md` rather than publicly disclosing details in an issue or pull request.
+
+Interview AI is intended for interview practice and career preparation. Contributions must not introduce unsupported hiring guarantees, deceptive scoring claims, or discriminatory candidate evaluation.
+
+## 10. Community Standards
+
+All contributors are expected to follow the project's `CODE_OF_CONDUCT.md`.
+
+We aim to maintain a respectful, inclusive, constructive, and professional development environment.
+
+## 11. Getting Help
+
+For questions or development discussions:
+
+- Open a GitHub issue for bugs or feature requests.
+- Use pull requests to propose code and documentation changes.
+- Review the project's README and architecture documentation before making significant changes.
+- Provide enough context for maintainers to reproduce and understand an issue.
+
+Thank you for helping improve **Interview AI**.
+
+Your contributions help make interview preparation more accessible, practical, and useful for candidates.
+
+**Project:** Interview AI  
+**Developer / Maintainer:** Prashant Patel  
+**Repository:** https://github.com/prashantbook96-coder/Interview-AI

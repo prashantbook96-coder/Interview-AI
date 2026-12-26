@@ -1,132 +1,83 @@
-# Contributor Covenant Code of Conduct
+Interview AI — Code of Conduct
+Our Pledge
+As contributors, maintainers, and participants in the Interview AI project, we pledge to make participation in our community a welcoming, respectful, and harassment-free experience for everyone.
 
-## Our Pledge
+We welcome people of all ages, body sizes, visible and invisible disabilities, ethnicities, sex characteristics, gender identities and expressions, levels of experience, educational backgrounds, socio-economic statuses, nationalities, personal appearances, races, castes, colors, religions, and sexual identities and orientations.
 
-We as members, contributors, and leaders pledge to make participation in our
-community a harassment-free experience for everyone, regardless of age, body
-size, visible or invisible disability, ethnicity, sex characteristics, gender
-identity and expression, level of experience, education, socio-economic status,
-nationality, personal appearance, race, caste, color, religion, or sexual
-identity and orientation.
-
-We pledge to act and interact in ways that contribute to an open, welcoming,
-diverse, inclusive, and healthy community.
-
-## Our Standards
-
-Examples of behavior that contributes to a positive environment for our
-community include:
-
-* Demonstrating empathy and kindness toward other people
-* Being respectful of differing opinions, viewpoints, and experiences
-* Giving and gracefully accepting constructive feedback
-* Accepting responsibility and apologizing to those affected by our mistakes,
-  and learning from the experience
-* Focusing on what is best not just for us as individuals, but for the overall
-  community
-
+We pledge to act and interact in ways that support an open, inclusive, constructive, and healthy community.
+Our Standards
+Examples of behavior that contributes to a positive environment include:
+- Showing empathy, kindness, and respect toward others.
+- Respecting different opinions, viewpoints, and experiences.
+- Giving and receiving constructive feedback professionally.
+- Taking responsibility for mistakes, apologizing when appropriate, and learning from them.
+- Focusing on what benefits the project and its community.
+- Communicating clearly and respectfully in issues, pull requests, discussions, and other project spaces.
+- Respecting privacy and avoiding the disclosure of personal, confidential, or sensitive information.
+- Discussing project features, model outputs, and technical decisions without attacking or demeaning people.
 Examples of unacceptable behavior include:
+- Harassment, intimidation, discrimination, or threats.
+- Sexualized language or imagery, or unwelcome sexual attention or advances.
+- Trolling, insulting or derogatory comments, and personal attacks.
+- Deliberate disruption of discussions or other community spaces.
+- Publishing another person's private information without their permission.
+- Unwelcome contact or continued interaction after someone has asked for it to stop.
+- Conduct that would reasonably be considered inappropriate in a professional or collaborative setting.
+Project Community Scope
+This Code of Conduct applies to project spaces, including repository issues, pull requests, discussions, documentation, and other channels used for Interview AI project activity.
 
-* The use of sexualized language or imagery, and sexual attention or advances of
-  any kind
-* Trolling, insulting or derogatory comments, and personal or political attacks
-* Public or private harassment
-* Publishing others' private information, such as a physical or email address,
-  without their explicit permission
-* Other conduct which could reasonably be considered inappropriate in a
-  professional setting
+It also applies when someone is officially representing Interview AI or its community in public spaces, online or offline.
+Maintainer Responsibilities
+The project maintainer is responsible for clarifying and applying this Code of Conduct in project spaces. Maintainer responses should be fair, proportionate, and focused on community safety and project health.
 
-## Enforcement Responsibilities
+The maintainer may remove, edit, or reject comments, commits, code, issue reports, pull requests, or other contributions that violate this Code of Conduct, and may communicate the reasons for moderation decisions when appropriate.
+Reporting an Incident
+If you experience or witness behavior that violates this Code of Conduct, please report it privately to the project maintainer.
 
-Community leaders are responsible for clarifying and enforcing our standards of
-acceptable behavior and will take appropriate and fair corrective action in
-response to any behavior that they deem inappropriate, threatening, offensive,
-or harmful.
+Project contact: Replace this placeholder with a monitored project email before publishing: YOUR-PROJECT-CONTACT-EMAIL
 
-Community leaders have the right and responsibility to remove, edit, or reject
-comments, commits, code, wiki edits, issues, and other contributions that are
-not aligned to this Code of Conduct, and will communicate reasons for moderation
-decisions when appropriate.
+Please include, if possible:
+- A brief description of what happened;
+- Where and when it occurred;
+- Any relevant links or supporting context;
+- Whether you would like a response or follow-up.
+Please do not include passwords, API keys, private candidate CVs, interview transcripts, or other unnecessary sensitive information in a report.
 
-## Scope
+Reports will be reviewed as promptly and fairly as the maintainer's availability allows. The maintainer will respect the reporter's privacy to the extent reasonably possible while handling the report. Retaliation against someone who raises a concern in good faith is not acceptable.
+Enforcement Guidelines
+The project maintainer may choose a response appropriate to the severity, context, and pattern of behavior. Possible actions include:
+1. Correction
+Community impact: A minor incident involving inappropriate language or unprofessional behavior.
 
-This Code of Conduct applies within all community spaces, and also applies when
-an individual is officially representing the community in public spaces.
-Examples of representing our community include using an official e-mail address,
-posting via an official social media account, or acting as an appointed
-representative at an online or offline event.
+Response: A private, clear warning explaining the issue and requesting that the behavior stop or be corrected.
+2. Warning
+Community impact: A significant violation or repeated inappropriate behavior.
 
-## Enforcement
+Response: A formal warning and notice that further violations may result in temporary or permanent restrictions.
+3. Temporary Restriction
+Community impact: A serious violation or repeated conduct that harms the community.
 
-Instances of abusive, harassing, or otherwise unacceptable behavior may be
-reported to the community leaders responsible for enforcement at
-conduct@deepinterview.dev.
-All complaints will be reviewed and investigated promptly and fairly.
+Response: A temporary restriction from project spaces or interactions for a defined period. The person must respect the restriction and avoid contacting affected individuals in ways that circumvent it.
+4. Permanent Restriction
+Community impact: A pattern of violations, serious harassment, threats, targeted abuse, or other conduct that creates an ongoing risk to the community.
 
-All community leaders are obligated to respect the privacy and security of the
-reporter of any incident.
+Response: A permanent restriction from project spaces or project participation.
 
-## Enforcement Guidelines
+The maintainer may take appropriate action without following these steps in order when the severity or safety circumstances warrant it.
+Privacy and Fairness
+Incident reports will be handled with care. Details will be shared only as reasonably necessary to review and address the reported behavior. The project will seek to avoid retaliation, unnecessary public exposure, and unfair treatment of people involved.
+Attribution
+This Code of Conduct is adapted from the Contributor Covenant, version 2.1:
 
-Community leaders will follow these Community Impact Guidelines in determining
-the consequences for any action they deem in violation of this Code of Conduct:
+https://www.contributor-covenant.org/version/2/1/code_of_conduct.html
 
-### 1. Correction
+The enforcement approach is informed by the Contributor Covenant's Community Impact Guidelines and Mozilla's Code of Conduct enforcement ladder:
 
-**Community Impact**: Use of inappropriate language or other behavior deemed
-unprofessional or unwelcome in the community.
+https://github.com/mozilla/diversity
 
-**Consequence**: A private, written warning from community leaders, providing
-clarity around the nature of the violation and an explanation of why the
-behavior was inappropriate. A public apology may be requested.
+For FAQs and translations, see:
 
-### 2. Warning
-
-**Community Impact**: A violation through a single incident or series of
-actions.
-
-**Consequence**: A warning with consequences for continued behavior. No
-interaction with the people involved, including unsolicited interaction with
-those enforcing the Code of Conduct, for a specified period of time. This
-includes avoiding interactions in community spaces as well as external channels
-like social media. Violating these terms may lead to a temporary or permanent
-ban.
-
-### 3. Temporary Ban
-
-**Community Impact**: A serious violation of community standards, including
-sustained inappropriate behavior.
-
-**Consequence**: A temporary ban from any sort of interaction or public
-communication with the community for a specified period of time. No public or
-private interaction with the people involved, including unsolicited interaction
-with those enforcing the Code of Conduct, is allowed during this period.
-Violating these terms may lead to a permanent ban.
-
-### 4. Permanent Ban
-
-**Community Impact**: Demonstrating a pattern of violation of community
-standards, including sustained inappropriate behavior, harassment of an
-individual, or aggression toward or disparagement of classes of individuals.
-
-**Consequence**: A permanent ban from any sort of public interaction within the
-community.
-
-## Attribution
-
-This Code of Conduct is adapted from the [Contributor Covenant][homepage],
-version 2.1, available at
-[https://www.contributor-covenant.org/version/2/1/code_of_conduct.html][v2.1].
-
-Community Impact Guidelines were inspired by
-[Mozilla's code of conduct enforcement ladder][Mozilla CoC].
-
-For answers to common questions about this code of conduct, see the FAQ at
-[https://www.contributor-covenant.org/faq][FAQ]. Translations are available at
-[https://www.contributor-covenant.org/translations][translations].
-
-[homepage]: https://www.contributor-covenant.org
-[v2.1]: https://www.contributor-covenant.org/version/2/1/code_of_conduct.html
-[Mozilla CoC]: https://github.com/mozilla/diversity
-[FAQ]: https://www.contributor-covenant.org/faq
-[translations]: https://www.contributor-covenant.org/translations
+https://www.contributor-covenant.org/faq
+https://www.contributor-covenant.org/translations
+Project: Interview AI
+Project maintainer: Prashant Patel
